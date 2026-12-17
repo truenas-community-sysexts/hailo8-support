@@ -292,17 +292,17 @@ This is why:
 
 ## Automated Version Monitoring
 
-A single daily workflow (`check-releases.yml`, 06:00 UTC) monitors both upstreams and updates `.github/tracked-versions.json`:
+A single daily workflow (`check-releases.yml`, 06:00 UTC) monitors the upstreams and updates `.github/tracked-versions.json`:
 
-### TrueNAS half
+### TrueNAS stable trains
 
-Queries `truenas/scale-build` GitHub tags for the highest stable `TS-*` release. When found:
+`tracked-versions.json` lists every supported train in `truenas_trains`. `.github/scripts/plan-stable-builds.py` reads `download.truenas.com` directly, in both of its layouts: `TrueNAS-SCALE-<codename>/<version>/` up to 25.10, `TrueNAS-<major>/<version>/` from 27 on (TrueNAS dropped codenames with 27). For every supported train it:
 
-- Resolves the train name from `download.truenas.com`'s directory listing
-- Gates on the matching ISO actually being published (tags can land hours before the ISO)
-- Updates `truenas.version` and `truenas.train` in `tracked-versions.json`
+- Lists the downloadable versions and resolves each one's kernel (`.github/kernel-map.json`, else the version's `rootfs.mtree`)
+- Plans a build of the newest version shipping each kernel that has no build of the current driver for that train, once its ISO is published, at most 4 per run
+- Moves the train's tracked `version` to its newest downloadable version
 
-This is critical because a new TrueNAS release may ship a different kernel, requiring a recompiled `hailo_pci.ko`.
+A new major on `download.truenas.com` becomes a new train automatically, and the previous newest train is supported for two more years (`supported_until`). A new TrueNAS release often ships a different kernel, requiring a recompiled `hailo_pci.ko`; point releases that reuse a kernel need no build.
 
 ### HailoRT half
 

@@ -192,7 +192,7 @@ def resolve_ktag_kernels(releases_by_version, kernel_map):
     the Target kernel row, via the kernel map, so they fill their kernel row
     instead of showing "not built yet" while install.sh serves them. Only
     promoted releases resolve: an unpromoted lost-body k-tag cannot be told
-    apart from a preview build (check-kernel-coverage.py, same rule)."""
+    apart from a preview build (plan-stable-builds.py, same rule)."""
     full_by_short = {}
     for train_versions in (kernel_map.get("trains") or {}).values():
         for kver in train_versions.values():
