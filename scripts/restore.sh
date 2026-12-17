@@ -165,6 +165,17 @@ done
 
 echo "Persistence cleanup complete"
 
+# An install from before in-place activation copied the image under /usr on
+# the boot pool. It is left alone on purpose (removal means a writable /usr),
+# so say so rather than let it look like a half-finished uninstall.
+LEGACY_RAW=/usr/share/truenas/sysext-extensions/hailo.raw
+if [ -f "$LEGACY_RAW" ]; then
+    echo ""
+    echo "Note: ${LEGACY_RAW} is a copy an older install left on the boot pool."
+    echo "  Nothing reads it, and the next TrueNAS update removes it. To remove it"
+    echo "  sooner, see \"Unused boot-pool copy\" in docs/troubleshooting.md."
+fi
+
 if [ "$NEEDS_REBOOT" = "1" ]; then
     echo ""
     echo "============================================================"

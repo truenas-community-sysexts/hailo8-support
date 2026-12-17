@@ -96,7 +96,8 @@ Releases before in-place activation copied the image to the boot pool at
 `/usr/share/truenas/sysext-extensions/hailo.raw` and linked
 `/run/extensions/hailo.raw` to it. Current releases activate the image on
 the data pool instead, so after an upgrade the old copy (a few MB) is left
-behind and `install.sh --check` reports:
+behind. `install.sh --check` reports it, and an uninstall (`restore.sh`,
+`uninstall.sh` or `get.sh --uninstall`) ends with a note about it:
 
 ```
 i Unused boot-pool copy /usr/share/truenas/sysext-extensions/hailo.raw left by an older install (informational)
@@ -117,6 +118,9 @@ are read as comments. First confirm the copy is unused:
 ```bash
 readlink /run/extensions/hailo.raw   # must print /mnt/<pool>/.config/hailo/hailo.raw
 ```
+
+After an uninstall that link is gone, and the copy is unused anyway: skip
+this check.
 
 The removal briefly unmerges every sysext (Hailo, and NVIDIA if installed),
 the same as a reinstall does, so stop apps that use them first (for example
