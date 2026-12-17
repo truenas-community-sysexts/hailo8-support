@@ -54,6 +54,47 @@ class DiscoverTrains(unittest.TestCase):
         self.assertEqual(got, ["Dragonfish", "Fangtooth", "Goldeye"])
 
 
+MIXED_ROOT_LISTING = """
+<a href="TrueNAS-SCALE-Goldeye">Goldeye</a>
+<a href="TrueNAS-27">27</a>
+<a href="TrueNAS-27/27.0.1/TrueNAS-27.0.1.iso">iso</a>
+<a href="TrueNAS-27-RC">27 RC</a>
+<a href="TrueNAS-27-Nightlies">nightlies</a>
+<a href="TrueNAS-26-BETA/26.0.0-BETA.3">beta</a>
+<a href="TrueNAS-13.0/">core</a>
+"""
+MAJOR_LISTING = """
+<a href="./27.0.0/?wrap=1">27.0.0</a>
+<a href="./27.0.1/?wrap=1">27.0.1</a>
+"""
+MAJOR_MTREE = "./usr/lib/modules/6.18.67-production+truenas type=dir\n"
+
+
+class MajorLayout(unittest.TestCase):
+    def test_discovers_major_dirs_beside_codename_dirs(self):
+        got = gkm.discover_trains(fetch=lambda url: MIXED_ROOT_LISTING)
+        self.assertEqual(got, ["27", "Goldeye"])
+
+    def test_train_dir_follows_the_layout(self):
+        self.assertEqual(gkm.train_dir("27"),
+                         "https://download.truenas.com/TrueNAS-27/")
+        self.assertEqual(gkm.train_dir("Goldeye"),
+                         "https://download.truenas.com/TrueNAS-SCALE-Goldeye/")
+
+    def test_update_map_fills_a_major_train(self):
+        def fetch(url):
+            if url == gkm.ROOT:
+                return '<a href="TrueNAS-27">27</a>'
+            if url == gkm.train_dir("27"):
+                return MAJOR_LISTING
+            self.assertTrue(url.startswith(gkm.train_dir("27")), url)
+            return MAJOR_MTREE
+        data = gkm.update_map({}, fetch=fetch)
+        self.assertEqual(data["trains"]["27"],
+                         {"27.0.0": "6.18.67-production+truenas",
+                          "27.0.1": "6.18.67-production+truenas"})
+
+
 class ListVersions(unittest.TestCase):
     def test_parses_version_dirs_only(self):
         got = gkm.list_versions("Goldeye", fetch=lambda url: LISTING)

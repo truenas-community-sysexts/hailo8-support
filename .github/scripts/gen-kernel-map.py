@@ -6,14 +6,19 @@ releases ship the same kernel. This script records which version ships which
 kernel by reading each release's rootfs.mtree manifest on
 download.truenas.com (a small text file; no ISO download involved).
 
+download.truenas.com has two layouts. Up to 25.10 a train is named after
+its codename: TrueNAS-SCALE-Goldeye/25.10.9/. From 27 on there are no
+codenames and the directory is the major version: TrueNAS-27/27.0.1/. Map
+keys follow the directory: "Goldeye", "27". They are labels only; the
+table generator derives a version's train from the version itself.
+
 The kernel of a published release never changes, so the JSON file doubles as
 a cache: only versions not already mapped are fetched. Versions whose mtree
 is missing (it happens: 25.10.4.1 shipped without one) are recorded under
 "unresolved" and retried on the next run.
 
-Preview (BETA/RC) versions are not covered here: iso.sys.truenas.net
-publishes no mtree. Their kernel comes from this repo's own release notes
-via gen-supported-versions.py.
+Preview (BETA/RC) channel dirs are not read here. A preview's kernel comes
+from this repo's own release notes via gen-supported-versions.py.
 
 Usage:
     gen-kernel-map.py [.github/kernel-map.json]
@@ -27,10 +32,12 @@ import urllib.request
 # train rollover needs no edit here. Scope is 25.04 onward (org discussion
 # #9): older trains list no in-scope versions and are skipped.
 ROOT = "https://download.truenas.com/"
-BASE = ROOT + "TrueNAS-SCALE-{train}/"
 MIN_VERSION = (25, 4)
 # Trailing slash optional: the top-level index links some trains without one.
 TRAIN_DIR_RE = re.compile(r'href="\.?/?TrueNAS-SCALE-([A-Za-z]+)[/"]')
+# Digits only, so TrueNAS-27-RC, -BETA, -Nightlies and CORE's TrueNAS-13.0
+# never match.
+MAJOR_DIR_RE = re.compile(r'href="\.?/?TrueNAS-(\d+)[/"]')
 VERSION_DIR_RE = re.compile(r'href="\.?/?(\d+(?:\.\d+){1,4})/')
 KVER_RE = re.compile(r"usr/lib/modules/([0-9][^/\s]*production[^/\s]*)")
 
@@ -41,11 +48,20 @@ def fetch(url):
         return resp.read().decode("utf-8", errors="replace")
 
 
+def train_dir(train):
+    """Directory URL of a map key: "27" -> TrueNAS-27/, "Goldeye" ->
+    TrueNAS-SCALE-Goldeye/."""
+    if train.isdigit():
+        return f"{ROOT}TrueNAS-{train}/"
+    return f"{ROOT}TrueNAS-SCALE-{train}/"
+
+
 def discover_trains(fetch=fetch):
-    """Train names listed on download.truenas.com, e.g. ['Fangtooth',
-    'Goldeye']."""
+    """Train dirs listed on download.truenas.com, as map keys, e.g. ['27',
+    'Fangtooth', 'Goldeye']."""
     html = fetch(ROOT)
-    return sorted(set(TRAIN_DIR_RE.findall(html)))
+    return sorted(set(TRAIN_DIR_RE.findall(html))
+                  | set(MAJOR_DIR_RE.findall(html)))
 
 
 def in_scope(version):
@@ -54,7 +70,7 @@ def in_scope(version):
 
 def list_versions(train, fetch=fetch):
     """In-scope version directories listed for a train, e.g. ['25.10.0']."""
-    html = fetch(BASE.format(train=train))
+    html = fetch(train_dir(train))
     return sorted(v for v in set(VERSION_DIR_RE.findall(html)) if in_scope(v))
 
 
@@ -62,7 +78,7 @@ def resolve_kernel(train, version, fetch=fetch):
     """Kernel string for one version, or None if mtree is missing or has no
     kernel path."""
     try:
-        mtree = fetch(BASE.format(train=train) + version + "/rootfs.mtree")
+        mtree = fetch(train_dir(train) + version + "/rootfs.mtree")
     except Exception as e:
         print(f"  {train} {version}: no rootfs.mtree ({e})", file=sys.stderr)
         return None
