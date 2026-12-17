@@ -53,8 +53,11 @@ permissions:
   contents: write
   issues: write
 
+# One group per build target: the daily check dispatches several targets
+# back to back, and a shared group keeps only one pending run, cancelling
+# the others. A second dispatch of the same target still waits its turn.
 concurrency:
-  group: build-release
+  group: build-release-${{ inputs.truenas_version || 'tracked' }}-${{ inputs.hailo_driver_version || 'tracked' }}
   cancel-in-progress: false
 
 defaults:

@@ -15,18 +15,23 @@ Each run:
      with the preview block's runner (the preview built that major already),
      and gives the previous newest train two more years of builds
      (supported_until) unless it already has a date.
-  2. Lists the downloadable versions of every supported train (a train past
-     supported_until gets no builds) and resolves each one's kernel, from
-     .github/kernel-map.json or else the version's rootfs.mtree.
+  2. Lists the downloadable versions of every supported train from its
+     directory listing (a train past supported_until gets no builds) and
+     resolves each one's kernel, from .github/kernel-map.json or else the
+     version's rootfs.mtree.
   3. Counts a kernel as covered when a release, draft and pending ones
      included, is a non-preview build of this driver for the same train
      (train key from its notes header) that targets the kernel (Target kernel
      row, or an approved k-tag of the kernel when the row is gone). A build
-     already queued or running (build.yml's run title) also covers its
-     version's kernel. Deleting a release is how to force a rebuild.
+     of the same train already queued or running (build.yml's run title)
+     also covers its version's kernel. Deleting a release is how to force a
+     rebuild. A version whose kernel cannot be read is built once, with a
+     warning, unless a release of that exact version exists.
   4. Plans a build of the newest version shipping each uncovered kernel,
      once its ISO and .sha256 are published, newest train and newest version
-     first, at most --max-builds per run. The rest wait for the next run.
+     first, at most --max-builds per run. The rest wait for the next run. A
+     version whose build failed recently (--failed) is skipped with a
+     warning, so a broken build does not take a slot every day.
   5. Moves each train's tracked version to its newest downloadable version.
 
 Matching rules mirror install.sh's release selection; tests hold both to the
@@ -38,7 +43,8 @@ Usage (see .github/workflows/check-releases.yml):
     gh api --paginate "repos/${REPO}/releases?per_page=100" \\
         | plan-stable-builds.py --tracked .github/tracked-versions.json \\
               --kernel-map .github/kernel-map.json \\
-              --tag-prefix hailo --driver 4.21.0 --inflight titles.txt
+              --tag-prefix hailo --driver 4.21.0 \\
+              --inflight inflight.txt --failed failed.txt
 
 Writes builds=<JSON list>, trains_changed=true|false and summary=<text> to
 stdout for $GITHUB_OUTPUT, decisions to stderr. tracked-versions.json is
@@ -150,12 +156,10 @@ def adopt_majors(tracked, by_major, today):
     return adopted
 
 
-def train_versions(entry, by_major, fetch=fetch):
+def train_versions(entry, fetch=fetch):
     """Downloadable final versions of a train, oldest first, or None when
     its listing cannot be read."""
     key = tt.entry_key(entry)
-    if not tt.is_scale_dir(entry["dir_url"]) and by_major.get(key):
-        return by_major[key]
     try:
         html = fetch(entry["dir_url"])
     except Exception as e:
@@ -173,12 +177,29 @@ def kernel_of(entry, version, known, fetch=fetch):
     try:
         m = KVER_RE.search(fetch(tt.mtree_url(entry, version)))
     except Exception as e:
-        log(f"  {version}: no rootfs.mtree ({e}); skipped")
+        log(f"  {version}: no rootfs.mtree ({e})")
         return None
     if not m:
-        log(f"  {version}: rootfs.mtree names no kernel; skipped")
+        log(f"  {version}: rootfs.mtree names no kernel")
         return None
     return m.group(1)
+
+
+def is_preview_release(tag, hdr):
+    return bool(PRE_RE.search(tag) or (hdr and PRE_RE.search(hdr.group(1))))
+
+
+def release_for_version(releases, version, tag_prefix, driver):
+    """Tag of a stable release built from exactly this version with this
+    driver, or None. Covers a version whose kernel is unknown."""
+    token = f"{tag_prefix}{driver}-"
+    for r in releases:
+        tag = r.get("tag_name", "")
+        hdr = HDR_RE.search(r.get("body") or "")
+        if (hdr and hdr.group(1) == version and token in tag
+                and not is_preview_release(tag, hdr)):
+            return tag
+    return None
 
 
 def covering_release(releases, key, kver, tag_prefix, driver):
@@ -190,7 +211,7 @@ def covering_release(releases, key, kver, tag_prefix, driver):
         tag = r.get("tag_name", "")
         body = r.get("body") or ""
         hdr = HDR_RE.search(body)
-        if PRE_RE.search(tag) or (hdr and PRE_RE.search(hdr.group(1))):
+        if is_preview_release(tag, hdr):
             continue
         if hdr and tt.train_key(hdr.group(1)) != key:
             continue
@@ -210,23 +231,31 @@ def covering_release(releases, key, kver, tag_prefix, driver):
     return None
 
 
-def inflight_versions(titles, driver):
+def titled_versions(titles, driver, tracked_version):
+    """TrueNAS versions named by build.yml run titles for this driver. A run
+    started with blank inputs is titled 'tracked': it builds the newest
+    tracked version, with a driver that counts as this one (the safe side:
+    at worst a build waits a day)."""
     out = set()
     for line in titles:
         m = TITLE_RE.match(line.strip())
-        if m and m.group(2) == driver:
-            out.add(m.group(1))
+        if m and m.group(2) in (driver, "tracked"):
+            out.add(tracked_version if m.group(1) == "tracked" else m.group(1))
     return out
 
 
-def plan(tracked, kernel_map, releases, tag_prefix, driver, inflight,
-         root_html, today, max_builds, fetch=fetch, exists=exists):
-    """Returns (builds, moved) and updates tracked in place."""
+def plan(tracked, kernel_map, releases, tag_prefix, driver, root_html, today,
+         max_builds, inflight=(), failed=(), fetch=fetch, exists=exists):
+    """Returns (builds, moved) and updates tracked in place. inflight and
+    failed are build.yml run titles: runs queued or running, and runs that
+    failed recently."""
     known = {}
     for train_map in (kernel_map.get("trains") or {}).values():
         known.update(train_map)
-    by_major = root_versions(root_html)
-    adopted = adopt_majors(tracked, by_major, today)
+    newest = tt.newest_entry(tracked)["version"]
+    inflight = titled_versions(inflight, driver, newest)
+    failed = titled_versions(failed, driver, newest)
+    adopted = adopt_majors(tracked, root_versions(root_html), today)
     moved = [f"TrueNAS {k} (new train)" for k in adopted]
 
     candidates = []
@@ -237,37 +266,62 @@ def plan(tracked, kernel_map, releases, tag_prefix, driver, inflight,
         if not tt.supported(entry, today):
             log(f"Train {key}: end of support ({entry['supported_until']}); no builds")
             continue
-        versions = train_versions(entry, by_major, fetch=fetch)
+        versions = train_versions(entry, fetch=fetch)
         if versions is None:
             continue
         if versions and version_order(versions[-1]) > version_order(entry["version"]):
             if key not in adopted:
                 moved.append(f"TrueNAS {versions[-1]}")
             entry["version"] = versions[-1]
-        kernel_by_version, newest_by_kernel = {}, {}
+        kernel_by_version, newest_by_kernel, unresolved = {}, {}, []
         for version in versions:
             kver = kernel_of(entry, version, known, fetch=fetch)
             if kver:
                 kernel_by_version[version] = kver
                 newest_by_kernel[kver] = version
-        running = {kernel_by_version.get(v, known.get(v)) for v in inflight}
+            else:
+                unresolved.append(version)
+        busy = {v for v in inflight if tt.train_key(v) == key}
+        running = {kernel_by_version.get(v, known.get(v)) for v in busy}
         log(f"Train {key}: {len(versions)} downloadable versions, "
             f"{len(newest_by_kernel)} kernels")
-        for kver, version in sorted(newest_by_kernel.items(),
-                                    key=lambda kv: version_order(kv[1]),
-                                    reverse=True):
+
+        targets = []
+        for kver, version in newest_by_kernel.items():
             tag = covering_release(releases, key, kver, tag_prefix, driver)
             if tag:
                 log(f"  {kver}: covered by {tag}")
-                continue
-            if kver in running:
+            elif kver in running:
                 log(f"  {kver}: a build is already queued or running")
+            else:
+                targets.append((version, kver))
+        # A version whose kernel cannot be read may ship a new kernel. Build
+        # it once; its own release then covers it.
+        for version in unresolved:
+            tag = release_for_version(releases, version, tag_prefix, driver)
+            if tag:
+                log(f"  {version}: kernel unknown, built as {tag}")
+            elif version in busy:
+                log(f"  {version}: kernel unknown, a build is already queued or running")
+            else:
+                print(f"::warning title=Kernel unknown::{version} has no readable "
+                      "rootfs.mtree; building it in case it ships a new kernel",
+                      file=sys.stderr)
+                targets.append((version, "kernel unknown"))
+
+        for version, what in sorted(targets, key=lambda t: version_order(t[0]),
+                                    reverse=True):
+            if version in failed:
+                print(f"::warning title=Build failing::the build of {version} "
+                      f"with {tag_prefix} {driver} failed in the last few days; "
+                      "not retried until that ages out. Fix it and run "
+                      "build.yml by hand.", file=sys.stderr)
                 continue
             url = tt.iso_url(entry, version)
             if not (exists(url) and exists(url + ".sha256")):
-                log(f"  {kver}: {version}'s ISO is not published yet; next run")
+                log(f"  {what}: {version}'s ISO is not published yet; next run")
                 continue
-            log(f"  {kver}: not built for {tag_prefix} {driver}; build {version}")
+            log(f"  {what}: not built for {tag_prefix} {driver}; build {version}")
             candidates.append({"truenas_version": version,
                                "train_name": tt.display_name(entry),
                                "runner": entry["runner"],
@@ -285,7 +339,10 @@ def main(argv=None):
     ap.add_argument("--kernel-map", default=".github/kernel-map.json")
     ap.add_argument("--tag-prefix", required=True)
     ap.add_argument("--driver", required=True)
-    ap.add_argument("--inflight", help="build.yml run titles, one per line")
+    ap.add_argument("--inflight",
+                    help="titles of queued or running build.yml runs, one per line")
+    ap.add_argument("--failed",
+                    help="titles of build.yml runs that failed recently, one per line")
     ap.add_argument("--max-builds", type=int, default=4)
     ap.add_argument("--today", type=datetime.date.fromisoformat,
                     default=datetime.date.today())
@@ -301,12 +358,12 @@ def main(argv=None):
         kernel_map = json.loads(Path(args.kernel_map).read_text())
     except FileNotFoundError:
         kernel_map = {}
-    titles = []
-    if args.inflight:
+    def lines(path):
         try:
-            titles = Path(args.inflight).read_text().splitlines()
+            return Path(path).read_text().splitlines() if path else []
         except FileNotFoundError:
-            pass
+            return []
+
     try:
         root_html = fetch(ROOT)
     except Exception as e:
@@ -315,8 +372,9 @@ def main(argv=None):
         root_html = ""
 
     builds, moved = plan(tracked, kernel_map, releases, args.tag_prefix,
-                         args.driver, inflight_versions(titles, args.driver),
-                         root_html, args.today, args.max_builds)
+                         args.driver, root_html, args.today, args.max_builds,
+                         inflight=lines(args.inflight),
+                         failed=lines(args.failed))
     if moved:
         tt.dump(tracked, args.tracked)
     print(f"builds={json.dumps(builds)}")

@@ -303,6 +303,13 @@ jobs:
               --jq '.workflow_runs[].display_title' >> "$INFLIGHT" \
               || echo "::warning title=in-flight builds::could not list ${status} build runs"
           done
+          # Builds that failed in the last 7 days are not retried until then,
+          # so a broken build does not take a dispatch slot every day.
+          FAILED="${RUNNER_TEMP}/failed.txt"
+          SINCE=$(date -u -d '7 days ago' +%Y-%m-%d)
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yml/runs?status=failure&created=>=${SINCE}&per_page=100" \
+            --jq '.workflow_runs[].display_title' > "$FAILED" \
+            || echo "::warning title=failed builds::could not list failed build runs"
 
           # A failed listing must stop the run: an empty one reads as "no
           # kernel has a build".
@@ -313,7 +320,8 @@ jobs:
             --tracked .github/tracked-versions.json \
             --kernel-map .github/kernel-map.json \
             --tag-prefix hailo --driver "$DRIVER" \
-            --inflight "$INFLIGHT" < "$RELEASES" >> "$GITHUB_OUTPUT"
+            --inflight "$INFLIGHT" --failed "$FAILED" \
+            < "$RELEASES" >> "$GITHUB_OUTPUT"
 
       - name: Dry run report
         if: ${{ inputs.dry_run }}
@@ -443,7 +451,34 @@ jobs:
       # test signs it off. A signed-off build becomes a full release for its
       # own train only; preview builds carry the preview-hardware-test label
       # and never install on a stable box.
+      # The preview goes first: its bump is already pushed, so a later run
+      # would not dispatch it again, while a lost stable dispatch is planned
+      # again by the next run.
       # ─────────────────────────────────────────────────────────────────────
+      - name: Trigger preview build
+        if: ${{ !inputs.dry_run && (steps.preview.outputs.changed == 'true' || steps.hailo.outputs.changed == 'true') }}
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          # The tracked-versions bump is already pushed, so a dispatch lost to a
+          # transient GitHub error is never retried by a later run. Retry 5xx.
+          retries: 4
+          script: |
+            await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'build.yml',
+              ref: 'main',
+              inputs: {
+                truenas_version:      '${{ steps.write.outputs.preview_version }}',
+                hailo_driver_version: '${{ steps.write.outputs.hailo_driver }}',
+                train_name:           '${{ steps.write.outputs.preview_train }}',
+                runner:               '${{ steps.write.outputs.preview_runner }}',
+                iso_url:              '${{ steps.write.outputs.preview_iso_url }}'
+              }
+            });
+            console.log('Dispatched preview build.yml: TrueNAS ${{ steps.write.outputs.preview_version }} (${{ steps.write.outputs.preview_train }}), HailoRT ${{ steps.write.outputs.hailo_driver }}, runner ${{ steps.write.outputs.preview_runner }}, iso_url ${{ steps.write.outputs.preview_iso_url }}');
+
       - name: Trigger stable build
         if: ${{ !inputs.dry_run && steps.plan.outputs.builds != '' && steps.plan.outputs.builds != '[]' }}
         uses: actions/github-script@v9
@@ -472,27 +507,3 @@ jobs:
               });
               console.log(`Dispatched stable build.yml: TrueNAS ${b.truenas_version} (${b.train_name}), HailoRT ${process.env.DRIVER}, runner ${b.runner}`);
             }
-
-      - name: Trigger preview build
-        if: ${{ !inputs.dry_run && (steps.preview.outputs.changed == 'true' || steps.hailo.outputs.changed == 'true') }}
-        uses: actions/github-script@v9
-        with:
-          github-token: ${{ steps.app-token.outputs.token }}
-          # The tracked-versions bump is already pushed, so a dispatch lost to a
-          # transient GitHub error is never retried by a later run. Retry 5xx.
-          retries: 4
-          script: |
-            await github.rest.actions.createWorkflowDispatch({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              workflow_id: 'build.yml',
-              ref: 'main',
-              inputs: {
-                truenas_version:      '${{ steps.write.outputs.preview_version }}',
-                hailo_driver_version: '${{ steps.write.outputs.hailo_driver }}',
-                train_name:           '${{ steps.write.outputs.preview_train }}',
-                runner:               '${{ steps.write.outputs.preview_runner }}',
-                iso_url:              '${{ steps.write.outputs.preview_iso_url }}'
-              }
-            });
-            console.log('Dispatched preview build.yml: TrueNAS ${{ steps.write.outputs.preview_version }} (${{ steps.write.outputs.preview_train }}), HailoRT ${{ steps.write.outputs.hailo_driver }}, runner ${{ steps.write.outputs.preview_runner }}, iso_url ${{ steps.write.outputs.preview_iso_url }}');

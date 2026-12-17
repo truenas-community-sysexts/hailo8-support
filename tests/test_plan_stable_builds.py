@@ -59,6 +59,8 @@ ROOT_HTML = (root_iso("27", "27.0.0") + root_iso("27", "27.0.1")
              + '<a href="TrueNAS-SCALE-Goldeye">Goldeye</a>\n')
 GOLDEYE_LISTING = ('<a href="./25.10.8/?wrap=1">x</a>\n'
                    '<a href="./25.10.9/?wrap=1">x</a>\n')
+T27_LISTING = ('<a href="./27.0.0/?wrap=1">x</a>\n'
+               '<a href="./27.0.1/?wrap=1">x</a>\n')
 KERNEL_MAP = {"trains": {
     "Goldeye": {"25.10.8": "6.12.113-production+truenas", "25.10.9": K120},
     "27": {"27.0.0": K65, "27.0.1": K67}}}
@@ -72,7 +74,8 @@ class Net:
     """Injected fetch and exists, recording what was asked."""
 
     def __init__(self, pages=None, missing=()):
-        self.pages = {f"{ROOT}TrueNAS-SCALE-Goldeye/": GOLDEYE_LISTING}
+        self.pages = {f"{ROOT}TrueNAS-SCALE-Goldeye/": GOLDEYE_LISTING,
+                      f"{ROOT}TrueNAS-27/": T27_LISTING}
         self.pages.update(pages or {})
         self.missing = set(missing)
         self.fetched = []
@@ -91,14 +94,20 @@ class Net:
 
 
 def run_plan(releases, t=None, kernel_map=KERNEL_MAP, root_html=ROOT_HTML,
-             net=None, inflight=(), today=TODAY, max_builds=4, driver="4.21.0"):
+             net=None, inflight=(), failed=(), today=TODAY, max_builds=4,
+             driver="4.21.0"):
     t = t if t is not None else tracked()
     net = net or Net()
     with redirect_stderr(io.StringIO()) as err:
         builds, moved = psb.plan(t, kernel_map, releases, "hailo", driver,
-                                 set(inflight), root_html, today, max_builds,
+                                 root_html, today, max_builds,
+                                 inflight=inflight, failed=failed,
                                  fetch=net.fetch, exists=net.exists)
     return builds, moved, t, err.getvalue()
+
+
+def title(version, driver="4.21.0"):
+    return f"Build {version} driver {driver}"
 
 
 def versions(builds):
@@ -260,8 +269,64 @@ class Plan(unittest.TestCase):
         self.assertIn("not published yet", err)
 
     def test_build_in_flight_covers_its_kernel(self):
-        builds, _, _, _ = run_plan(COVERED_GOLDEYE, inflight={"27.0.1"})
+        builds, _, _, _ = run_plan(COVERED_GOLDEYE, inflight=[title("27.0.1")])
         self.assertEqual(versions(builds), ["27.0.0"])
+
+    def test_build_in_flight_for_another_driver_does_not_cover(self):
+        builds, _, _, _ = run_plan(COVERED_GOLDEYE,
+                                   inflight=[title("27.0.1", "4.20.0")])
+        self.assertEqual(versions(builds), ["27.0.1", "27.0.0"])
+
+    def test_build_in_flight_on_another_train_does_not_cover(self):
+        # Two trains shipping one kernel string: the installer never serves
+        # one train's build on the other.
+        kmap = {"trains": {"Goldeye": {"25.10.8": K67, "25.10.9": K120},
+                           "27": KERNEL_MAP["trains"]["27"]}}
+        builds, _, _, _ = run_plan([release("k6.12.120-hailo4.21.0-r50", "25.10.9",
+                                            kver=K120)],
+                                   kernel_map=kmap, inflight=[title("27.0.1")])
+        self.assertEqual(versions(builds), ["27.0.0", "25.10.8"])
+
+    def test_manual_run_with_blank_inputs_covers_the_newest_version(self):
+        builds, _, _, _ = run_plan(COVERED_GOLDEYE,
+                                   inflight=["Build tracked driver tracked"])
+        self.assertEqual(versions(builds), ["27.0.0"])
+
+    def test_recently_failed_build_is_not_retried(self):
+        builds, _, _, err = run_plan(COVERED_GOLDEYE, failed=[title("27.0.1")])
+        self.assertEqual(versions(builds), ["27.0.0"])
+        self.assertIn("::warning title=Build failing", err)
+
+    def test_failed_build_does_not_take_a_slot(self):
+        builds, _, _, _ = run_plan([], failed=[title("27.0.1"), title("27.0.0")],
+                                   max_builds=2)
+        self.assertEqual(versions(builds), ["25.10.9", "25.10.8"])
+
+    def test_unknown_kernel_is_built_once_with_a_warning(self):
+        listing = GOLDEYE_LISTING + '<a href="./25.10.9.1/?wrap=1">x</a>\n'
+        net = Net(pages={f"{ROOT}TrueNAS-SCALE-Goldeye/": listing})
+        builds, _, _, err = run_plan(COVERED_GOLDEYE + [
+            release("k6.18.65-hailo4.21.0-r52", "27.0.0", "27", kver=K65),
+            release("k6.18.67-hailo4.21.0-r51", "27.0.1", "27", kver=K67)], net=net)
+        self.assertEqual(versions(builds), ["25.10.9.1"])
+        self.assertIn("::warning title=Kernel unknown::25.10.9.1", err)
+
+    def test_unknown_kernel_covered_by_its_own_release(self):
+        listing = GOLDEYE_LISTING + '<a href="./25.10.9.1/?wrap=1">x</a>\n'
+        net = Net(pages={f"{ROOT}TrueNAS-SCALE-Goldeye/": listing})
+        rels = COVERED_GOLDEYE + [
+            release("k6.18.65-hailo4.21.0-r52", "27.0.0", "27", kver=K65),
+            release("k6.18.67-hailo4.21.0-r51", "27.0.1", "27", kver=K67),
+            release("k6.12.121-hailo4.21.0-r53", "25.10.9.1",
+                    kver="6.12.121-production+truenas", prerelease=True)]
+        builds, _, _, _ = run_plan(rels, net=net)
+        self.assertEqual(builds, [])
+
+    def test_versions_come_from_the_directory_listing(self):
+        # The root page is only used to adopt new majors.
+        builds, _, _, _ = run_plan(COVERED_GOLDEYE,
+                                   root_html=root_iso("27", "27.0.1"))
+        self.assertEqual(versions(builds), ["27.0.1", "27.0.0"])
 
     def test_mtree_fallback_when_the_map_lags(self):
         kmap = {"trains": {"Goldeye": KERNEL_MAP["trains"]["Goldeye"]}}
@@ -305,7 +370,9 @@ class Adoption(unittest.TestCase):
     def test_new_major_is_adopted_with_the_preview_runner(self):
         kmap = {"trains": dict(KERNEL_MAP["trains"],
                                **{"28": {"28.0.0": "6.24.1-production+truenas"}})}
-        builds, moved, t, err = run_plan([], root_html=self.ROOT_28, kernel_map=kmap)
+        net = Net(pages={f"{ROOT}TrueNAS-28/": '<a href="./28.0.0/?wrap=1">x</a>\n'})
+        builds, moved, t, err = run_plan([], root_html=self.ROOT_28, kernel_map=kmap,
+                                         net=net)
         entry = tt.entry_for_version(t, "28.0.0")
         self.assertEqual(entry, {"version": "28.0.0",
                                  "dir_url": f"{ROOT}TrueNAS-28/",
@@ -347,8 +414,10 @@ class Adoption(unittest.TestCase):
 class InflightTitles(unittest.TestCase):
     def test_reads_build_run_names_for_this_driver(self):
         titles = ["Build 27.0.1 driver 4.21.0", "Build 27.0.0 driver 4.20.0",
-                  "Build tracked driver tracked", "Check for New Releases"]
-        self.assertEqual(psb.inflight_versions(titles, "4.21.0"), {"27.0.1"})
+                  "Build 25.10.9 driver tracked", "Build tracked driver tracked",
+                  "Check for New Releases"]
+        self.assertEqual(psb.titled_versions(titles, "4.21.0", "27.0.2"),
+                         {"27.0.1", "25.10.9", "27.0.2"})
 
     def test_title_format_matches_build_yml(self):
         build_yml = (SCRIPTS.parents[0] / "workflows" / "build.yml").read_text()
