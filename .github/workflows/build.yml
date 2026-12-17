@@ -1,10 +1,14 @@
 name: Build Hailo Sysext
 
+# check-releases.yml reads this title to see which builds are already queued
+# or running, so it never dispatches the same build twice.
+run-name: Build ${{ inputs.truenas_version || 'tracked' }} driver ${{ inputs.hailo_driver_version || 'tracked' }}
+
 on:
   workflow_dispatch:
     inputs:
       truenas_version:
-        description: 'TrueNAS version (leave blank for latest tracked)'
+        description: 'TrueNAS version (leave blank for the newest tracked train)'
         required: false
         default: ''
       hailo_driver_version:
@@ -12,15 +16,15 @@ on:
         required: false
         default: ''
       train_name:
-        description: 'Train name (leave blank for latest tracked)'
+        description: 'Train label for the release notes header (leave blank for the tracked train: Goldeye, 27, ...)'
         required: false
         default: ''
       runner:
-        description: 'GitHub Actions runner (leave blank to auto-resolve from TrueNAS release)'
+        description: 'GitHub Actions runner (leave blank for the tracked train''s runner)'
         required: false
         default: ''
       iso_url:
-        description: 'Full ISO URL override for non-standard channels (e.g. TrueNAS 26 beta on iso.sys.truenas.net, which has no GITMANIFEST). When set, skips download.truenas.com URL construction; requires an explicit runner. Leave blank for normal builds.'
+        description: 'Full ISO URL override for a version no tracked train holds (a preview on iso.sys.truenas.net, or a one-off). Requires an explicit runner. Leave blank for normal builds.'
         required: false
         default: ''
 
@@ -34,7 +38,8 @@ on:
         required: true
       train_name:
         type: string
-        required: true
+        required: false
+        default: ''
       runner:
         type: string
         required: false
@@ -71,7 +76,7 @@ jobs:
         with:
           sparse-checkout: |
             .github/tracked-versions.json
-            .github/scripts/resolve-runner.sh
+            .github/scripts/truenas_trains.py
           sparse-checkout-cone-mode: false
 
       - name: Resolve build parameters
@@ -84,34 +89,28 @@ jobs:
           INPUT_ISO_URL: ${{ inputs.iso_url }}
         run: |
           set -euo pipefail
+          TRAINS=.github/scripts/truenas_trains.py
 
-          TRACKED=$(python3 -c "
-          import json
-          with open('.github/tracked-versions.json') as f:
-              d = json.load(f)
-          print(d['truenas']['version'])
-          print(d['truenas']['train'])
-          print(d['hailo']['driver'])
-          ")
-          TRACKED_VERSION=$(sed -n '1p' <<< "$TRACKED")
-          TRACKED_TRAIN=$(sed -n '2p' <<< "$TRACKED")
-          TRACKED_HAILO=$(sed -n '3p' <<< "$TRACKED")
+          VERSION="${INPUT_TRUENAS_VERSION:-$(python3 "$TRAINS" newest)}"
+          HAILO="${INPUT_HAILO_DRIVER_VERSION:-$(python3 -c "import json; print(json.load(open('.github/tracked-versions.json'))['hailo']['driver'])")}"
 
-          VERSION="${INPUT_TRUENAS_VERSION:-$TRACKED_VERSION}"
-          TRAIN="${INPUT_TRAIN_NAME:-$TRACKED_TRAIN}"
-          HAILO="${INPUT_HAILO_DRIVER_VERSION:-$TRACKED_HAILO}"
-          RUNNER="${INPUT_RUNNER}"
-
-          if [ -z "$RUNNER" ]; then
-            if [ -n "$INPUT_ISO_URL" ]; then
-              # iso_url override targets a non-standard channel (e.g. 26 beta on
-              # iso.sys.truenas.net) that publishes no GITMANIFEST, so
-              # resolve-runner.sh cannot derive the Debian release. Require the
-              # runner to be pinned explicitly rather than guess.
-              echo "::error title=resolve::iso_url is set but no runner was provided. Non-standard ISO channels have no GITMANIFEST to auto-resolve from; pass an explicit runner (e.g. ubuntu-24.04)."
+          if [ -n "$INPUT_ISO_URL" ]; then
+            # A version no tracked train holds (a preview on
+            # iso.sys.truenas.net, or a one-off): there is no train entry to
+            # take the runner from.
+            if [ -z "$INPUT_RUNNER" ]; then
+              echo "::error title=resolve::iso_url is set but no runner was provided; pass an explicit runner (e.g. ubuntu-24.04)."
               exit 1
             fi
-            RUNNER=$(.github/scripts/resolve-runner.sh "$TRAIN" "$VERSION")
+            ISO_URL="$INPUT_ISO_URL"
+            RUNNER="$INPUT_RUNNER"
+            TRAIN="${INPUT_TRAIN_NAME:-$(python3 "$TRAINS" train-name "$VERSION")}"
+          else
+            # Fails with an ::error when no tracked train holds VERSION.
+            RESOLVED=$(python3 "$TRAINS" resolve "$VERSION")
+            ISO_URL=$(sed -n 's/^iso_url=//p' <<< "$RESOLVED")
+            RUNNER="${INPUT_RUNNER:-$(sed -n 's/^runner=//p' <<< "$RESOLVED")}"
+            TRAIN="${INPUT_TRAIN_NAME:-$(sed -n 's/^train_name=//p' <<< "$RESOLVED")}"
           fi
 
           {
@@ -119,7 +118,7 @@ jobs:
             echo "hailo_driver_version=${HAILO}"
             echo "train_name=${TRAIN}"
             echo "runner=${RUNNER}"
-            echo "iso_url=${INPUT_ISO_URL}"
+            echo "iso_url=${ISO_URL}"
           } >> "$GITHUB_OUTPUT"
 
           echo "Resolved build parameters:"
@@ -127,7 +126,7 @@ jobs:
           echo "  hailo_driver_version=${HAILO}"
           echo "  train_name=${TRAIN}"
           echo "  runner=${RUNNER}"
-          echo "  iso_url=${INPUT_ISO_URL:-(none)}"
+          echo "  iso_url=${ISO_URL}"
 
   build:
     needs: resolve
@@ -180,20 +179,10 @@ jobs:
       - name: Download TrueNAS ISO
         if: steps.iso-cache.outputs.cache-hit != 'true'
         env:
-          ISO_URL_OVERRIDE: ${{ needs.resolve.outputs.iso_url }}
+          # The resolve job always fills this: from the tracked train, or the
+          # iso_url input. Every channel ships a sibling .iso.sha256.
+          ISO_URL: ${{ needs.resolve.outputs.iso_url }}
         run: |
-          # When an iso_url override is supplied, the standard
-          # download.truenas.com/TrueNAS-SCALE-<train>/<ver>/ layout does not
-          # apply (TrueNAS 26 beta lives on iso.sys.truenas.net with no
-          # GITMANIFEST). Use the override verbatim; the beta ISO still ships a
-          # sibling .iso.sha256 so the checksum verification below is unchanged.
-          if [ -n "$ISO_URL_OVERRIDE" ]; then
-            ISO_URL="$ISO_URL_OVERRIDE"
-          else
-            TRAIN="TrueNAS-SCALE-${{ needs.resolve.outputs.train_name }}"
-            VERSION="${{ needs.resolve.outputs.truenas_version }}"
-            ISO_URL="https://download.truenas.com/${TRAIN}/${VERSION}/TrueNAS-SCALE-${VERSION}.iso"
-          fi
           SHA_URL="${ISO_URL}.sha256"
           echo "Downloading: ${ISO_URL}"
           curl -fSL "$ISO_URL" -o /tmp/truenas.iso

@@ -49,13 +49,17 @@ jobs:
         run: |
           set -o pipefail
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
+          import json, sys
+          sys.path.insert(0, '.github/scripts')
+          from truenas_trains import train_key
           with open('.github/tracked-versions.json') as f:
               s = json.load(f)
-          print(f"truenas_version={s['truenas']['version']}")
-          print(f"train={s['truenas']['train']}")
+          # The scale-build tag check below only sees codename trains.
+          scale = [t for t in s['truenas_trains'] if t.get('codename')]
+          print(f"truenas_version={scale[0]['version']}")
+          print(f"train={scale[0]['codename']}")
           print(f"preview_version={s['truenas_preview']['version']}")
-          print(f"preview_train={s['truenas_preview']['train']}")
+          print(f"preview_train={train_key(s['truenas_preview']['version'])}")
           print(f"preview_runner={s['truenas_preview']['runner']}")
           print(f"preview_channel_url={s['truenas_preview']['channel_url']}")
           print(f"hailo_driver={s['hailo']['driver']}")
@@ -484,10 +488,9 @@ jobs:
           fi
 
       # ─────────────────────────────────────────────────────────────────────
-      # If anything moved, resolve the runner from the post-bump train+version
-      # (TrueNAS bump may have rolled the train; Hailo-only bump uses current).
-      # The runner's GLIBC must be ≤ the TrueNAS rootfs's; resolve-runner.sh
-      # fails loud on an unmapped Debian release — that's the explicit signal.
+      # If anything moved, take the runner pinned for the version's train in
+      # tracked-versions.json (truenas_trains.py fails loud when no tracked
+      # train holds the version).
       # ─────────────────────────────────────────────────────────────────────
       - name: Resolve build runner
         id: runner
@@ -500,14 +503,12 @@ jobs:
           TRUENAS_EFFECTIVE: ${{ steps.truenas.outputs.changed == 'true' && steps.kernel.outputs.covered_pending != 'true' }}
         run: |
           if [ "$TRUENAS_EFFECTIVE" = "true" ]; then
-            TRAIN="${{ steps.truenas.outputs.train }}"
             VERSION="${{ steps.truenas.outputs.version }}"
           else
-            TRAIN="${{ steps.tracked.outputs.train }}"
             VERSION="${{ steps.tracked.outputs.truenas_version }}"
           fi
-          RUNNER=$(.github/scripts/resolve-runner.sh "$TRAIN" "$VERSION")
-          echo "runner=${RUNNER}" >> "$GITHUB_OUTPUT"
+          RESOLVED=$(python3 .github/scripts/truenas_trains.py resolve "$VERSION")
+          sed -n 's/^runner=/runner=/p' <<< "$RESOLVED" >> "$GITHUB_OUTPUT"
 
       # ─────────────────────────────────────────────────────────────────────
       # Single commit covering whichever fields actually moved. The state
@@ -536,17 +537,21 @@ jobs:
         run: |
           set -euo pipefail
 
-          # firmware_sha256 is no longer carried in tracked-versions.json —
+          # firmware_sha256 is no longer carried in tracked-versions.json:
           # build.yml computes it per-release and uploads firmware.sha256 as
           # a release asset (see #24). check-releases only updates the
           # driver version here; the build pipeline owns the sha.
           python3 - <<'PY'
-          import json, os
+          import json, os, sys
+          sys.path.insert(0, '.github/scripts')
+          from truenas_trains import entry_for_version
           with open('.github/tracked-versions.json') as f:
               s = json.load(f)
           if os.environ['TRUENAS_CHANGED'] == 'true':
-              s['truenas']['version'] = os.environ['NEW_TRUENAS_VERSION']
-              s['truenas']['train']   = os.environ['NEW_TRAIN']
+              entry = entry_for_version(s, os.environ['NEW_TRUENAS_VERSION'])
+              if entry is None:
+                  sys.exit(f"::error title=tracked-versions::no tracked train holds {os.environ['NEW_TRUENAS_VERSION']}")
+              entry['version'] = os.environ['NEW_TRUENAS_VERSION']
           if os.environ['PREVIEW_CHANGED'] == 'true':
               s['truenas_preview']['version'] = os.environ['NEW_PREVIEW_VERSION']
               s['truenas_preview']['channel_url'] = os.environ['NEW_PREVIEW_CHANNEL_URL']
@@ -620,13 +625,15 @@ jobs:
           # channel_url + version so the dispatch can hand build.yml a
           # ready-to-use iso_url override.
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
+          import json, sys
+          sys.path.insert(0, '.github/scripts')
+          from truenas_trains import train_key
           with open('.github/tracked-versions.json') as f:
               s = json.load(f)
           pv = s['truenas_preview']
           ver = pv['version']
           print(f"preview_version={ver}")
-          print(f"preview_train={pv['train']}")
+          print(f"preview_train={train_key(ver)}")
           print(f"preview_runner={pv['runner']}")
           print(f"preview_iso_url={pv['channel_url']}{ver}/TrueNAS-{ver}.iso")
           PY

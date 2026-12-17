@@ -34,19 +34,15 @@ This means we can skip scale-build entirely, reducing build time from ~5-6 hours
 
 ### Build Environment
 
-The runner image is resolved per-build so it stays compatible with whatever Debian release TrueNAS is on (the runner's GLIBC must be <= the TrueNAS rootfs's). For example, Debian Bookworm (GLIBC 2.36) maps to **ubuntu-22.04** (GLIBC 2.35); Ubuntu 24.04 (GLIBC 2.39) would produce binaries that won't run on a Bookworm-based rootfs. The current mapping table lives in [`.github/scripts/resolve-runner.sh`](../.github/scripts/resolve-runner.sh).
+The runner image must match the Debian release of the TrueNAS train being built (the runner's GLIBC must be <= the TrueNAS rootfs's). For example, Debian Bookworm (GLIBC 2.36, TrueNAS 25.10) builds on **ubuntu-22.04** (GLIBC 2.35); Ubuntu 24.04 (GLIBC 2.39) would produce binaries that won't run on a Bookworm-based rootfs. TrueNAS 27 is on Debian Trixie (GLIBC 2.41) and builds on **ubuntu-24.04**.
 
 The kernel module is compiled with **gcc-12** because the TrueNAS kernel was built with GCC 12, which uses `-ftrivial-auto-var-init=zero` - a flag not supported by GCC 11 (ubuntu-22.04's default). The userspace components (hailortcli, libhailort) are built with the default GCC 11, which is fine for GLIBC compatibility.
 
 #### Build runner resolution
 
-Both auto-bump check workflows resolve the runner before dispatching `build.yml`, then pass it as an input. The lookup is two cheap fetches against TrueNAS's own published build metadata (no ISO download needed):
+Each train in `.github/tracked-versions.json` pins its runner (`runner`), and the preview block pins the runner for the current beta/RC. TrueNAS only changes Debian release between majors, so a train's runner never changes. A new major starts as a preview, whose runner a person sets when its first beta builds; when the major ships, the daily check adopts it with that same runner.
 
-1. `download.truenas.com/TrueNAS-SCALE-<train>/<version>/GITMANIFEST` (~2 KB) pins the `truenas-build` commit that produced the ISO.
-2. `raw.githubusercontent.com/truenas/truenas-build/<sha>/conf/build.manifest` declares `debian_release:` (e.g. `"bookworm"`).
-3. A `case` statement in `.github/scripts/resolve-runner.sh` maps the Debian release to an Ubuntu runner image with a compatible GLIBC.
-
-When TrueNAS rebases onto a new Debian release, the auto-bump checks fail loud (`::error::unknown debian_release '<codename>'`) on the first scheduled run after the rebase. The fix is a one-line addition to the `case` statement - detection is automated, the actual mapping decision stays human.
+Runners used to be resolved from the `GITMANIFEST` TrueNAS published next to each ISO. TrueNAS 27 publishes none, so the pin replaced that lookup.
 
 ### Caching Strategy
 

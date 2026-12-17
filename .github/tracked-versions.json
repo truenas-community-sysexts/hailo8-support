@@ -1,11 +1,20 @@
 {
-  "truenas": {
-    "version": "25.10.9",
-    "train": "Goldeye"
-  },
+  "truenas_trains": [
+    {
+      "version": "27.0.1",
+      "dir_url": "https://download.truenas.com/TrueNAS-27/",
+      "runner": "ubuntu-24.04"
+    },
+    {
+      "codename": "Goldeye",
+      "version": "25.10.9",
+      "dir_url": "https://download.truenas.com/TrueNAS-SCALE-Goldeye/",
+      "runner": "ubuntu-22.04",
+      "supported_until": "2028-12-08"
+    }
+  ],
   "truenas_preview": {
     "version": "27.0.0-RC.1",
-    "train": "Halfmoon",
     "runner": "ubuntu-24.04",
     "channel_url": "https://iso.sys.truenas.net/TrueNAS-27-RC/"
   },
