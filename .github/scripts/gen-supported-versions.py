@@ -90,9 +90,10 @@ def tracked_trains(data):
     return [data["truenas"]] if "truenas" in data else []
 
 
-def end_of_support_keys(kernel_map, tracked, today):
-    """Train keys in the kernel map that get no more builds. Empty when
-    nothing is tracked (no tracked-versions file given)."""
+def end_of_support_keys(kernel_map, tracked, today, versions=()):
+    """Train keys of the kernel map's versions, and of versions (released
+    ones the map may not hold), that get no more builds. Empty when nothing
+    is tracked (no tracked-versions file given)."""
     support = {}
     for entry in tracked:
         key = train_key(entry.get("version", ""))
@@ -101,18 +102,20 @@ def end_of_support_keys(kernel_map, tracked, today):
     if not support:
         return set()
     oldest = min(key_order(k) for k in support)
-    eol = set()
+    all_versions = list(versions)
     for train_versions in (kernel_map.get("trains") or {}).values():
-        for version in train_versions:
-            key = train_key(version)
-            if not key:
-                continue
-            if key in support:
-                until = support[key]
-                if until and today > datetime.date.fromisoformat(until):
-                    eol.add(key)
-            elif key_order(key) < oldest:
+        all_versions.extend(train_versions)
+    eol = set()
+    for version in all_versions:
+        key = train_key(version)
+        if not key:
+            continue
+        if key in support:
+            until = support[key]
+            if until and today > datetime.date.fromisoformat(until):
                 eol.add(key)
+        elif key_order(key) < oldest:
+            eol.add(key)
     return eol
 
 
@@ -168,6 +171,9 @@ def parse_releases(data):
         releases_by_version.setdefault(version, []).append({
             "version": version,
             "train": train,
+            # install.sh's train guard reads the header only: a release
+            # without one is served on every train.
+            "hdr_key": train_key(version) if hdr else "",
             "kver": ker.group(1) if ker else "",
             "kshort": km.group(1) if km else "",
             # "Gasket driver" -> "Gasket 1.0-18.4"; "MemryX SDK" -> "MemryX SDK 2.1"
@@ -244,7 +250,7 @@ def newest_per_kernel(releases_by_version, want_prerelease):
             if (r["prerelease"] != want_prerelease or not r["kver"]
                     or is_preview_version(r["version"])):
                 continue
-            key = (r["kver"], train_key(r["version"]))
+            key = (r["kver"], r["hdr_key"])
             cur = newest.get(key)
             if cur is None or r["published"] > cur["published"]:
                 newest[key] = r
@@ -253,8 +259,8 @@ def newest_per_kernel(releases_by_version, want_prerelease):
 
 def for_train(newest, kver, train):
     """The release install.sh serves for (kernel, train key): its train
-    guard refuses cross-train matches, and a release with no header version
-    passes everywhere (lost-body k-tags, same rule as the installer)."""
+    guard refuses cross-train matches, and a release whose notes have no
+    header passes everywhere (same rule as the installer)."""
     best = None
     for (k, t), r in newest.items():
         if k != kver or (t and t != train):
@@ -420,12 +426,11 @@ def main(today=None):
         except FileNotFoundError:
             print(f"WARNING: {sys.argv[3]} not found; no train is marked "
                   "end of support", file=sys.stderr)
-    eol = end_of_support_keys(kernel_map, tracked,
-                              today or datetime.date.today())
-
     data = read_releases(sys.stdin.read())
 
     parsed = parse_releases(data)
+    eol = end_of_support_keys(kernel_map, tracked,
+                              today or datetime.date.today(), parsed.keys())
     resolve_ktag_kernels(parsed, kernel_map)
     stable, preview = served_releases(parsed)
     rows = build_rows(stable, preview, kernel_map, kernel_winners(parsed),

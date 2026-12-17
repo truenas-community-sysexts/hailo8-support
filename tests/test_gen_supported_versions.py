@@ -259,9 +259,9 @@ TODAY = datetime.date(2026, 12, 17)
 
 
 def eol_rows(releases, tracked, today=TODAY, kernel_map=TWO_LAYOUT_MAP):
-    eol = gsv.end_of_support_keys(kernel_map, gsv.tracked_trains(tracked),
-                                  today)
     parsed = gsv.parse_releases(releases)
+    eol = gsv.end_of_support_keys(kernel_map, gsv.tracked_trains(tracked),
+                                  today, parsed.keys())
     stable, preview = gsv.served_releases(parsed)
     return gsv.build_rows(stable, preview, kernel_map,
                           gsv.kernel_winners(parsed),
@@ -300,6 +300,17 @@ class TrainKeys(unittest.TestCase):
                                  "Goldeye", K65)], kernel_map=TWO_LAYOUT_MAP)
         self.assertEqual(row_for(rows, "27.0.0")["tag"], "")
 
+    def test_headerless_release_fills_every_trains_row(self):
+        # install.sh's train guard passes a release with no notes header,
+        # whatever version its tag names.
+        rows = rows_for([{"tag_name": "v25.10.9-hailo4.21.0-r60",
+                          "body": f"| HailoRT driver | `4.21.0` |\n"
+                                  f"| Target kernel | `{K67}` |\n",
+                          "prerelease": False, "html_url": "https://example.test/r60",
+                          "published_at": "2026-12-16T00:00:00Z"}],
+                        kernel_map=TWO_LAYOUT_MAP)
+        self.assertEqual(row_for(rows, "27.0.1")["tag"], "v25.10.9-hailo4.21.0-r60")
+
     def test_train_column_renders(self):
         lines = gsv.render_table(rows_for([], kernel_map=TWO_LAYOUT_MAP))
         self.assertTrue(lines[0].startswith("| Channel | Train | Kernel |"))
@@ -314,6 +325,14 @@ class EndOfSupport(unittest.TestCase):
             line = [ln for ln in gsv.render_table(rows) if "25.04.2.6" in ln][0]
             self.assertIn("_end of support_", line)
             self.assertNotIn("not built yet", line)
+
+    def test_unmapped_release_of_an_older_train_is_end_of_support(self):
+        rows = eol_rows([release("v24.10.2-hailo4.21.0-r30", "24.10.2",
+                                 "Electric Eel", "6.6.44-production+truenas")],
+                        NEW_TRACKED)
+        line = [ln for ln in gsv.render_table(rows) if "24.10.2" in ln][0]
+        self.assertIn("v24.10.2-hailo4.21.0-r30", line)
+        self.assertIn("_(end of support)_", line)
 
     def test_tracked_train_before_its_date_is_supported(self):
         rows = eol_rows([], NEW_TRACKED)
