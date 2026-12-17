@@ -234,6 +234,17 @@ class Plan(unittest.TestCase):
         self.assertEqual(moved, [])
         self.assertEqual(t, tracked())
 
+    def test_draft_covers_but_is_reported(self):
+        # A rebuild would duplicate the draft, but nothing installs it until
+        # someone publishes it, so every run says so.
+        rels = COVERED_GOLDEYE + [release("k6.18.67-hailo4.21.0-r51", "27.0.1",
+                                          "27", kver=K67, draft=True)]
+        builds, _, _, err = run_plan(rels)
+        self.assertEqual(versions(builds), ["27.0.0"])
+        self.assertIn("::warning title=Unpublished build::"
+                      "k6.18.67-hailo4.21.0-r51", err)
+        self.assertEqual(err.count("Unpublished build"), 1)
+
     def test_codename_train_builds_with_its_own_dir_and_runner(self):
         builds, _, _, _ = run_plan([release("k6.18.65-hailo4.21.0-r52", "27.0.0", "27",
                                             kver=K65),

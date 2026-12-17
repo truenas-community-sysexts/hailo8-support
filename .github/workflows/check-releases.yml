@@ -439,13 +439,18 @@ jobs:
           print(f"preview_train={train_key(ver)}")
           print(f"preview_runner={pv['runner']}")
           print(f"preview_iso_url={pv['channel_url']}{ver}/TrueNAS-{ver}.iso")
+          # Once its major ships and is tracked as a stable train, the
+          # preview is a leftover RC that nobody runs any more.
+          stable = {train_key(t['version']) for t in s['truenas_trains']}
+          print(f"preview_active={'false' if train_key(ver) in stable else 'true'}")
           PY
 
       # ─────────────────────────────────────────────────────────────────────
       # Dispatch build.yml:
       #   - stable: every build the plan step listed, each with its train's
       #     ISO URL and runner.
-      #   - preview: when the TrueNAS beta or the driver moved.
+      #   - preview: when the TrueNAS beta or the driver moved, while the
+      #     preview's major is not yet a tracked stable train.
       # build.yml publishes every build as a prerelease with no
       # verified-train marker, so no installer serves it until its hardware
       # test signs it off. A signed-off build becomes a full release for its
@@ -456,7 +461,7 @@ jobs:
       # again by the next run.
       # ─────────────────────────────────────────────────────────────────────
       - name: Trigger preview build
-        if: ${{ !inputs.dry_run && (steps.preview.outputs.changed == 'true' || steps.hailo.outputs.changed == 'true') }}
+        if: ${{ !inputs.dry_run && steps.write.outputs.preview_active == 'true' && (steps.preview.outputs.changed == 'true' || steps.hailo.outputs.changed == 'true') }}
         uses: actions/github-script@v9
         with:
           github-token: ${{ steps.app-token.outputs.token }}

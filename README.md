@@ -23,7 +23,7 @@ Builds come in two channels: **Stable** (TrueNAS releases) and **Preview** (True
 
 The table below is generated from the TrueNAS kernel map and this repo's **actual published releases**, so it lists every known stable kernel, not just the ones with a build. A row with a linked release is installable right now; a row without one is not, so check back after the daily build, or [build it yourself](docs/build.md).
 
-A build is keyed to the kernel, not the TrueNAS version: TrueNAS point releases often ship the same kernel, so one release covers every version listed on its row. Rows marked "not built yet" are kernels no release targets so far. The Train column is the TrueNAS train a build installs on (`27`, `25.10`); a build never installs across trains. Rows marked "end of support" belong to a train that gets no new builds; any build already listed there still installs. Builds are made for TrueNAS 27 and for 25.10 until 2028-12-08; each new major version is picked up automatically when it ships.
+A build is keyed to the kernel, not the TrueNAS version: TrueNAS point releases often ship the same kernel, so one release covers every version listed on its row. Rows marked "not built yet" are kernels no release targets so far. The Train column is the TrueNAS train a build installs on (`27`, `25.10`); a build never installs across trains. Rows marked "end of support" belong to a train that gets no new builds; any build already listed there still installs. Builds are made for the newest TrueNAS major, and for the train before it until two years after that major shipped; each new major is picked up automatically when it ships.
 
 The installer matches releases by your running kernel (`uname -r`), so any TrueNAS version on a row is installable whether or not that exact version ever had its own build. When no approved build exists for your kernel it installs nothing and names the hardware-test issue that is waiting.
 
@@ -49,7 +49,7 @@ Kernel matching is scoped to your TrueNAS train (25.04, 25.10, 27): the sysext a
 
 ### Prerequisites
 
-- A supported TrueNAS SCALE version (25.x stable or 27 RC) on amd64 (see [Supported TrueNAS versions](#supported-truenas-versions) above; the installer matches your version automatically)
+- A supported TrueNAS SCALE version (25.10, 27, or a 27 RC) on amd64 (see [Supported TrueNAS versions](#supported-truenas-versions) above; the installer matches your version automatically)
 - Hailo-8 PCIe AI accelerator installed and visible (`lspci -nnk -d 1e60:`, Hailo vendor ID `1e60`)
 - Root/sudo access
 - Internet access (to download the release and firmware)

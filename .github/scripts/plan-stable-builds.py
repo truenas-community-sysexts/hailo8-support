@@ -314,6 +314,10 @@ def plan(tracked, kernel_map, releases, tag_prefix, driver, root_html, today,
             tag = covering_release(releases, key, kver, tag_prefix, driver)
             if tag:
                 log(f"  {kver}: covered by {tag}")
+                if any(r.get("tag_name") == tag and r.get("draft") for r in releases):
+                    print(f"::warning title=Unpublished build::{tag} covers {kver} "
+                          "but is still a draft (its publish failed); publish it, "
+                          "or delete it to have it rebuilt", file=sys.stderr)
             elif kver in running:
                 log(f"  {kver}: a build is already queued or running")
             else:
