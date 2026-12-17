@@ -268,6 +268,23 @@ class Plan(unittest.TestCase):
         self.assertEqual(versions(builds), ["27.0.0"])
         self.assertIn("not published yet", err)
 
+    def test_older_version_of_a_kernel_stands_in_for_an_unpublished_one(self):
+        listing = GOLDEYE_LISTING + '<a href="./25.10.9.1/?wrap=1">x</a>\n'
+        kmap = {"trains": dict(KERNEL_MAP["trains"],
+                               Goldeye=dict(KERNEL_MAP["trains"]["Goldeye"],
+                                            **{"25.10.9.1": K120}))}
+        net = Net(pages={f"{ROOT}TrueNAS-SCALE-Goldeye/": listing},
+                  missing={f"{ROOT}TrueNAS-SCALE-Goldeye/25.10.9.1/"
+                           "TrueNAS-SCALE-25.10.9.1.iso"})
+        builds, moved, t, err = run_plan(COVERED_GOLDEYE[:1] + [
+            release("k6.18.65-hailo4.21.0-r52", "27.0.0", "27", kver=K65),
+            release("k6.18.67-hailo4.21.0-r51", "27.0.1", "27", kver=K67)],
+            kernel_map=kmap, net=net)
+        self.assertEqual(versions(builds), ["25.10.9"])
+        self.assertIn("25.10.9 ships the same kernel", err)
+        self.assertEqual(moved, [])
+        self.assertEqual(tt.entry_for_version(t, "25.10.9")["version"], "25.10.9")
+
     def test_build_in_flight_covers_its_kernel(self):
         builds, _, _, _ = run_plan(COVERED_GOLDEYE, inflight=[title("27.0.1")])
         self.assertEqual(versions(builds), ["27.0.0"])
@@ -286,11 +303,6 @@ class Plan(unittest.TestCase):
                                             kver=K120)],
                                    kernel_map=kmap, inflight=[title("27.0.1")])
         self.assertEqual(versions(builds), ["27.0.0", "25.10.8"])
-
-    def test_manual_run_with_blank_inputs_covers_the_newest_version(self):
-        builds, _, _, _ = run_plan(COVERED_GOLDEYE,
-                                   inflight=["Build tracked driver tracked"])
-        self.assertEqual(versions(builds), ["27.0.0"])
 
     def test_recently_failed_build_is_not_retried(self):
         builds, _, _, err = run_plan(COVERED_GOLDEYE, failed=[title("27.0.1")])
@@ -357,6 +369,24 @@ class Plan(unittest.TestCase):
         self.assertEqual(moved, ["TrueNAS 25.10.10"])
         self.assertEqual(tt.entry_for_version(t, "25.10.10")["version"], "25.10.10")
 
+    def test_tracked_version_waits_for_its_iso(self):
+        listing = T27_LISTING + '<a href="./27.0.2/?wrap=1">x</a>\n'
+        net = Net(pages={f"{ROOT}TrueNAS-27/": listing},
+                  missing={f"{ROOT}TrueNAS-27/27.0.2/TrueNAS-27.0.2.iso"})
+        _, moved, t, err = run_plan(COVERED_GOLDEYE, net=net)
+        self.assertEqual(moved, [])
+        self.assertEqual(t, tracked())
+        self.assertIn("27.0.2: listed, ISO not published yet", err)
+
+    def test_tracked_version_skips_to_the_newest_published(self):
+        listing = (T27_LISTING + '<a href="./27.0.2/?wrap=1">x</a>\n'
+                   '<a href="./27.0.3/?wrap=1">x</a>\n')
+        net = Net(pages={f"{ROOT}TrueNAS-27/": listing},
+                  missing={f"{ROOT}TrueNAS-27/27.0.3/TrueNAS-27.0.3.iso.sha256"})
+        _, moved, t, _ = run_plan(COVERED_GOLDEYE, net=net)
+        self.assertEqual(moved, ["TrueNAS 27.0.2"])
+        self.assertEqual(tt.entry_for_version(t, "27.0.2")["version"], "27.0.2")
+
     def test_untracked_version_dirs_are_ignored(self):
         listing = GOLDEYE_LISTING + '<a href="./25.04.2/?wrap=1">x</a>\n'
         net = Net(pages={f"{ROOT}TrueNAS-SCALE-Goldeye/": listing})
@@ -383,6 +413,15 @@ class Adoption(unittest.TestCase):
         self.assertEqual(moved[0], "TrueNAS 28 (new train)")
         self.assertIn("::notice title=TrueNAS train adopted", err)
         self.assertEqual(versions(builds)[0], "28.0.0")
+
+    def test_preview_on_another_major_blocks_adoption(self):
+        t = tracked()
+        t["truenas_preview"]["version"] = "27.0.0-RC.1"
+        _, moved, t, err = run_plan([], t=t, root_html=self.ROOT_28)
+        self.assertEqual(moved, [])
+        self.assertIsNone(tt.entry_for_version(t, "28.0.0"))
+        self.assertNotIn("supported_until", t["truenas_trains"][0])
+        self.assertIn("::error title=TrueNAS train not adopted::TrueNAS 28", err)
 
     def test_existing_supported_until_is_kept(self):
         t = tracked()
@@ -414,15 +453,14 @@ class Adoption(unittest.TestCase):
 class InflightTitles(unittest.TestCase):
     def test_reads_build_run_names_for_this_driver(self):
         titles = ["Build 27.0.1 driver 4.21.0", "Build 27.0.0 driver 4.20.0",
-                  "Build 25.10.9 driver tracked", "Build tracked driver tracked",
-                  "Check for New Releases"]
-        self.assertEqual(psb.titled_versions(titles, "4.21.0", "27.0.2"),
-                         {"27.0.1", "25.10.9", "27.0.2"})
+                  "Build 25.10.9 driver 4.21.0", "Check for New Releases"]
+        self.assertEqual(psb.titled_versions(titles, "4.21.0"),
+                         {"27.0.1", "25.10.9"})
 
     def test_title_format_matches_build_yml(self):
         build_yml = (SCRIPTS.parents[0] / "workflows" / "build.yml").read_text()
-        self.assertIn("run-name: Build ${{ inputs.truenas_version || 'tracked' }} "
-                      "driver ${{ inputs.hailo_driver_version || 'tracked' }}",
+        self.assertIn("run-name: Build ${{ inputs.truenas_version }} "
+                      "driver ${{ inputs.hailo_driver_version }}",
                       build_yml)
 
 

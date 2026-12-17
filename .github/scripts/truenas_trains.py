@@ -25,8 +25,6 @@ CLI, for workflow steps:
         iso_url and runner explicitly).
     truenas_trains.py train-name <version> [tracked-versions.json]
         The train's display name: its codename, else its train key.
-    truenas_trains.py newest [tracked-versions.json]
-        The newest tracked train's version.
 """
 import datetime
 import json
@@ -120,17 +118,10 @@ def _fail(msg):
 
 
 def main(argv):
-    if len(argv) < 2 or argv[1] not in ("resolve", "train-name", "newest"):
+    if len(argv) < 2 or argv[1] not in ("resolve", "train-name"):
         print(__doc__, file=sys.stderr)
         return 2
     cmd = argv[1]
-    if cmd == "newest":
-        tracked = load(argv[2] if len(argv) > 2 else DEFAULT_PATH)
-        entry = newest_entry(tracked)
-        if entry is None:
-            _fail("tracked-versions.json lists no truenas_trains")
-        print(entry["version"])
-        return 0
     if len(argv) < 3 or not argv[2]:
         _fail(f"{cmd} needs a TrueNAS version")
     version = argv[2]

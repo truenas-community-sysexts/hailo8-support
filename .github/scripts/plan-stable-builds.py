@@ -14,7 +14,9 @@ Each run:
      first final ISO of a major above every tracked train adds the train,
      with the preview block's runner (the preview built that major already),
      and gives the previous newest train two more years of builds
-     (supported_until) unless it already has a date.
+     (supported_until) unless it already has a date. When the preview block
+     is on another major, nothing is adopted and the run reports an error:
+     the runner has to be set by hand.
   2. Lists the downloadable versions of every supported train from its
      directory listing (a train past supported_until gets no builds) and
      resolves each one's kernel, from .github/kernel-map.json or else the
@@ -27,12 +29,15 @@ Each run:
      also covers its version's kernel. Deleting a release is how to force a
      rebuild. A version whose kernel cannot be read is built once, with a
      warning, unless a release of that exact version exists.
-  4. Plans a build of the newest version shipping each uncovered kernel,
-     once its ISO and .sha256 are published, newest train and newest version
-     first, at most --max-builds per run. The rest wait for the next run. A
-     version whose build failed recently (--failed) is skipped with a
-     warning, so a broken build does not take a slot every day.
-  5. Moves each train's tracked version to its newest downloadable version.
+  4. Plans a build of the newest version shipping each uncovered kernel
+     whose ISO and .sha256 are published (an older version of the same
+     kernel stands in while the newest is still uploading), newest train
+     and newest version first, at most --max-builds per run. The rest wait
+     for the next run. A version whose build failed recently (--failed) is
+     skipped with a warning, so a broken build does not take a slot every
+     day.
+  5. Moves each train's tracked version to its newest version whose ISO and
+     .sha256 are published.
 
 Matching rules mirror install.sh's release selection; tests hold both to the
 shared release fixtures. The script is the same in every kernel-keyed sysext
@@ -141,12 +146,20 @@ def adopt_majors(tracked, by_major, today):
     for major in sorted(by_major, key=int):
         if tt.key_order(major) <= newest:
             continue
+        preview = tracked["truenas_preview"]
+        if tt.train_key(preview["version"]) != major:
+            print(f"::error title=TrueNAS train not adopted::TrueNAS {major} "
+                  f"({by_major[major][-1]}) is out, but truenas_preview is on "
+                  f"{preview['version']}, so no runner is known for {major}. "
+                  "Add the train to tracked-versions.json by hand.",
+                  file=sys.stderr)
+            continue
         previous = tt.newest_entry(tracked)
         if not previous.get("supported_until"):
             previous["supported_until"] = two_years_after(today).isoformat()
         trains.insert(0, {"version": by_major[major][-1],
                           "dir_url": f"{ROOT}TrueNAS-{major}/",
-                          "runner": tracked["truenas_preview"]["runner"]})
+                          "runner": preview["runner"]})
         newest = tt.key_order(major)
         adopted.append(major)
         print(f"::notice title=TrueNAS train adopted::TrueNAS {major} "
@@ -231,16 +244,13 @@ def covering_release(releases, key, kver, tag_prefix, driver):
     return None
 
 
-def titled_versions(titles, driver, tracked_version):
-    """TrueNAS versions named by build.yml run titles for this driver. A run
-    started with blank inputs is titled 'tracked': it builds the newest
-    tracked version, with a driver that counts as this one (the safe side:
-    at worst a build waits a day)."""
+def titled_versions(titles, driver):
+    """TrueNAS versions named by build.yml run titles for this driver."""
     out = set()
     for line in titles:
         m = TITLE_RE.match(line.strip())
-        if m and m.group(2) in (driver, "tracked"):
-            out.add(tracked_version if m.group(1) == "tracked" else m.group(1))
+        if m and m.group(2) == driver:
+            out.add(m.group(1))
     return out
 
 
@@ -252,11 +262,18 @@ def plan(tracked, kernel_map, releases, tag_prefix, driver, root_html, today,
     known = {}
     for train_map in (kernel_map.get("trains") or {}).values():
         known.update(train_map)
-    newest = tt.newest_entry(tracked)["version"]
-    inflight = titled_versions(inflight, driver, newest)
-    failed = titled_versions(failed, driver, newest)
+    inflight = titled_versions(inflight, driver)
+    failed = titled_versions(failed, driver)
     adopted = adopt_majors(tracked, root_versions(root_html), today)
     moved = [f"TrueNAS {k} (new train)" for k in adopted]
+
+    iso_ready = {}
+
+    def published(entry, version):
+        if version not in iso_ready:
+            url = tt.iso_url(entry, version)
+            iso_ready[version] = exists(url) and exists(url + ".sha256")
+        return iso_ready[version]
 
     candidates = []
     for entry in sorted(tracked["truenas_trains"],
@@ -269,32 +286,38 @@ def plan(tracked, kernel_map, releases, tag_prefix, driver, root_html, today,
         versions = train_versions(entry, fetch=fetch)
         if versions is None:
             continue
-        if versions and version_order(versions[-1]) > version_order(entry["version"]):
-            if key not in adopted:
-                moved.append(f"TrueNAS {versions[-1]}")
-            entry["version"] = versions[-1]
-        kernel_by_version, newest_by_kernel, unresolved = {}, {}, []
+        for version in reversed(versions):
+            if version_order(version) <= version_order(entry["version"]):
+                break
+            if published(entry, version):
+                if key not in adopted:
+                    moved.append(f"TrueNAS {version}")
+                entry["version"] = version
+                break
+            log(f"  {version}: listed, ISO not published yet; tracked version stays")
+        kernel_by_version, versions_by_kernel, unresolved = {}, {}, []
         for version in versions:
             kver = kernel_of(entry, version, known, fetch=fetch)
             if kver:
                 kernel_by_version[version] = kver
-                newest_by_kernel[kver] = version
+                versions_by_kernel.setdefault(kver, []).append(version)
             else:
                 unresolved.append(version)
         busy = {v for v in inflight if tt.train_key(v) == key}
         running = {kernel_by_version.get(v, known.get(v)) for v in busy}
         log(f"Train {key}: {len(versions)} downloadable versions, "
-            f"{len(newest_by_kernel)} kernels")
+            f"{len(versions_by_kernel)} kernels")
 
+        # Each target is (candidate versions, newest first; what it builds).
         targets = []
-        for kver, version in newest_by_kernel.items():
+        for kver, shipping in versions_by_kernel.items():
             tag = covering_release(releases, key, kver, tag_prefix, driver)
             if tag:
                 log(f"  {kver}: covered by {tag}")
             elif kver in running:
                 log(f"  {kver}: a build is already queued or running")
             else:
-                targets.append((version, kver))
+                targets.append((shipping[::-1], kver))
         # A version whose kernel cannot be read may ship a new kernel. Build
         # it once; its own release then covers it.
         for version in unresolved:
@@ -307,25 +330,28 @@ def plan(tracked, kernel_map, releases, tag_prefix, driver, root_html, today,
                 print(f"::warning title=Kernel unknown::{version} has no readable "
                       "rootfs.mtree; building it in case it ships a new kernel",
                       file=sys.stderr)
-                targets.append((version, "kernel unknown"))
+                targets.append(([version], "kernel unknown"))
 
-        for version, what in sorted(targets, key=lambda t: version_order(t[0]),
-                                    reverse=True):
+        for shipping, what in sorted(targets, key=lambda t: version_order(t[0][0]),
+                                     reverse=True):
+            version = next((v for v in shipping if published(entry, v)), None)
+            if version is None:
+                log(f"  {what}: {shipping[0]}'s ISO is not published yet; next run")
+                continue
+            if version != shipping[0]:
+                log(f"  {what}: {shipping[0]}'s ISO is not published yet; "
+                    f"{version} ships the same kernel")
             if version in failed:
                 print(f"::warning title=Build failing::the build of {version} "
                       f"with {tag_prefix} {driver} failed in the last few days; "
                       "not retried until that ages out. Fix it and run "
                       "build.yml by hand.", file=sys.stderr)
                 continue
-            url = tt.iso_url(entry, version)
-            if not (exists(url) and exists(url + ".sha256")):
-                log(f"  {what}: {version}'s ISO is not published yet; next run")
-                continue
             log(f"  {what}: not built for {tag_prefix} {driver}; build {version}")
             candidates.append({"truenas_version": version,
                                "train_name": tt.display_name(entry),
                                "runner": entry["runner"],
-                               "iso_url": url})
+                               "iso_url": tt.iso_url(entry, version)})
     builds = candidates[:max_builds]
     for c in candidates[max_builds:]:
         log(f"Deferred to the next run (at most {max_builds} builds a run): "
