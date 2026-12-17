@@ -414,8 +414,12 @@ def main(today=None):
 
     tracked = []
     if len(sys.argv) == 4:
-        with open(sys.argv[3], encoding="utf-8") as f:
-            tracked = tracked_trains(json.load(f))
+        try:
+            with open(sys.argv[3], encoding="utf-8") as f:
+                tracked = tracked_trains(json.load(f))
+        except FileNotFoundError:
+            print(f"WARNING: {sys.argv[3]} not found; no train is marked "
+                  "end of support", file=sys.stderr)
     eol = end_of_support_keys(kernel_map, tracked,
                               today or datetime.date.today())
 
