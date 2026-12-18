@@ -11,15 +11,15 @@ This project compiles the Hailo driver standalone (~15-30 minutes):
 5. Builds HailoRT userspace (libhailort, hailortcli) from source
 6. Packages everything as a squashfs sysext image (without firmware)
 
-The runner image is resolved per-build from TrueNAS's published Debian release (`bookworm` → `ubuntu-22.04`), so binaries link against a GLIBC that's no newer than the TrueNAS rootfs's. See [Build runner resolution](architecture.md#build-runner-resolution) for the lookup path.
+The runner image is pinned per train in `.github/tracked-versions.json` (`ubuntu-22.04` for 25.10 on Debian Bookworm, `ubuntu-24.04` for 27 on Trixie), so binaries link against a GLIBC that's no newer than the TrueNAS rootfs's. See [Build runner resolution](architecture.md#build-runner-resolution) for the lookup path.
 
 ## Firmware Handling
 
 Hailo-8 firmware is proprietary and this project does not redistribute it. Instead:
 
 - At **install time**: firmware is downloaded from Hailo's S3 servers and injected into the sysext squashfs
-- At **boot time**: the backed-up sysext already contains firmware - no network access needed
-- The firmware version is determined from the release tag (e.g., `v25.10.2.1-hailo4.21.0` → version `4.21.0`)
+- At **boot time**: the sysext on the data pool already contains firmware - no network access needed
+- The firmware version is determined from the release tag (e.g., `k6.12.120-hailo4.21.0-r50` → version `4.21.0`)
 
 ## TrueNAS-Specific Details
 

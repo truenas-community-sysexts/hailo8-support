@@ -19,16 +19,22 @@ This means we can skip scale-build entirely, reducing build time from ~5-6 hours
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│  Single GitHub Actions Job (runner resolved per-build)       │
+│  Job 1: resolve (ubuntu-latest)                              │
+│  Read the version's train from tracked-versions.json:        │
+│  ISO URL, pinned runner, train name                          │
+├──────────────────────────────────────────────────────────────┤
+│  Job 2: build (the train's pinned runner)                    │
 │                                                              │
 │  1. Download TrueNAS ISO (cached)                            │
 │  2. Extract kernel headers from nested squashfs (cached)     │
 │  3. Detect real kernel version from headers                  │
-│  4. Clone hailort-drivers → build hailo_pci.ko (gcc-12)     │
-│  5. Clone hailort → build libhailort + hailortcli (cached)  │
+│  4. Clone hailort-drivers → build hailo_pci.ko (gcc-12)      │
+│  5. Clone hailort → build libhailort + hailortcli (cached)   │
 │  6. Assemble sysext tree (NO firmware, NO depmod)            │
-│  7. mksquashfs → hailo.raw (zstd compressed)                │
-│  8. Create GitHub release                                    │
+│  7. mksquashfs → hailo.raw (zstd compressed)                 │
+├──────────────────────────────────────────────────────────────┤
+│  Job 3: release (ubuntu-latest)                              │
+│  Publish a pre-release, open its hardware-test issue         │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -52,9 +58,9 @@ Three levels of caching minimize build times:
 | --- | --- | --- | --- |
 | TrueNAS ISO | `truenas-iso-{version}` | The ~1.3 GB ISO download | ~2-3 min |
 | Kernel headers | `kernel-headers-v3-{version}` | Extracted headers + `.real-kver` | ~3-5 min |
-| HailoRT build | `hailort-build-v2-{driver_version}` | Compiled libhailort + hailortcli | ~12 min |
+| HailoRT build | `hailort-build-v3-{runner}-{driver_version}` | Compiled libhailort + hailortcli | ~12 min |
 
-Cache keys include version prefixes (e.g., `v3-`) to allow invalidation when the extraction logic changes.
+Cache keys include version prefixes (e.g., `v3-`) to allow invalidation when the extraction logic changes. The HailoRT key also names the runner, because `libhailort.so` links against the runner's GLIBC.
 
 ### Step Detail: Kernel Header Extraction
 
@@ -68,10 +74,12 @@ TrueNAS-SCALE-25.10.2.1.iso
         └── usr/src/linux-headers-truenas-production-amd64/
 ```
 
+From 27 on (and the 26 betas before it) the ISO is `TrueNAS-<version>.iso` and the outer squashfs is `TrueNAS.update`; the layout inside is the same.
+
 The extraction step:
 
 1. Mounts the ISO
-2. Extracts `rootfs.squashfs` from `TrueNAS-SCALE.update`
+2. Extracts `rootfs.squashfs` from the outer `.update` squashfs (`TrueNAS-SCALE.update`, `TrueNAS.update`, or any other `*.update`)
 3. Extracts `usr/src/linux-headers-*` and `lib/modules/*` from the rootfs
 4. Selects the production headers (prefers `production` keyword, avoids `debug`)
 
@@ -206,7 +214,7 @@ The install script downloads firmware directly from Hailo's S3 bucket:
 https://hailo-hailort.s3.eu-west-2.amazonaws.com/Hailo8/{VERSION}/FW/hailo8_fw.{VERSION}.bin
 ```
 
-The version is extracted from the release tag (e.g., `v25.10.2.1-hailo4.21.0` → `4.21.0`).
+The version is extracted from the release tag (e.g., `k6.12.120-hailo4.21.0-r50` → `4.21.0`).
 
 ### Firmware Injection into Sysext
 
@@ -223,7 +231,7 @@ When the sysext is merged, firmware appears at `/usr/lib/firmware/hailo/hailo8_f
 
 ### Firmware at Boot Time
 
-The PREINIT script does **not** download firmware from the network. The backed-up `hailo.raw` on the pool already contains firmware (it was injected at install time). Restoring the backup restores firmware too. This means:
+The PREINIT script does **not** download firmware from the network. The `hailo.raw` on the pool already contains firmware (it was injected at install time), and PREINIT activates that image in place. This means:
 
 - No network dependency at boot
 - No risk of boot failure if Hailo's servers are down
@@ -241,6 +249,7 @@ The sysext image and its config live on a ZFS data pool (survives OS updates):
 /mnt/<pool>/.config/hailo/
 ├── hailo.raw                ← The sysext image itself (includes firmware), activated in place
 ├── .hailo-driver-version    ← HailoRT version (informational)
+├── .hailo-repo              ← Source GitHub repo (used by preinit for error messages)
 └── hailo-preinit.sh         ← The PREINIT script itself
 ```
 
@@ -269,7 +278,9 @@ The install script selects a persistent storage pool in this order:
 
 1. `--persist-path=PATH` - exact path (highest priority)
 2. `--pool=NAME` - specific pool name → `/mnt/<NAME>/.config/hailo`
-3. **Auto-detect** - first ZFS pool that isn't `boot-pool` → `/mnt/<pool>/.config/hailo`
+3. **Existing config** - the one `/mnt/*/.config/hailo` directory left by an earlier install
+4. **Only data pool** - when the box has exactly one ZFS pool besides `boot-pool` → `/mnt/<pool>/.config/hailo`
+5. **Prompt** - otherwise (several pools, or several existing config dirs) the installer asks on the terminal; with no controlling terminal it exits and asks for `--pool` or `--persist-path`
 
 ## Read-Only Filesystem Constraints
 
