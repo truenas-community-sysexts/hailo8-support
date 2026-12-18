@@ -622,7 +622,7 @@ jobs:
           LIBHAILORT=""
           # shellcheck disable=SC2044 # for-in-find is fine: cmake build paths under /tmp/hailort/build have no spaces
           for candidate in $(find /tmp/hailort/build -name "libhailort.so*" -not -type l); do
-            if file "$candidate" | grep -q "ELF"; then
+            if grep -q "ELF" <<< "$(file "$candidate")"; then
               LIBHAILORT="$candidate"
               break
             fi
@@ -655,7 +655,7 @@ jobs:
           HAILORT_CLI=""
           # shellcheck disable=SC2044
           for candidate in $(find /tmp/hailort/build -name "hailortcli" -type f); do
-            if file "$candidate" | grep -q "ELF"; then
+            if grep -q "ELF" <<< "$(file "$candidate")"; then
               HAILORT_CLI="$candidate"
               break
             fi
@@ -744,7 +744,7 @@ jobs:
               fail=1
               return
             fi
-            if ! file "$path" | grep -q 'ELF'; then
+            if ! grep -q 'ELF' <<< "$(file "$path")"; then
               echo "::error title=smoke-test::not an ELF binary: ${rel}"
               file "$path"
               fail=1
@@ -785,7 +785,7 @@ jobs:
             if [ -z "$VERMAGIC" ]; then
               echo "::error title=smoke-test::could not read vermagic from hailo_pci.ko"
               fail=1
-            elif ! printf '%s' "$VERMAGIC" | grep -qF "$REAL_KVER"; then
+            elif ! grep -qF "$REAL_KVER" <<< "$VERMAGIC"; then
               echo "::error title=smoke-test::hailo_pci.ko vermagic does not reference REAL_KVER (${REAL_KVER}); got: ${VERMAGIC}"
               fail=1
             else
@@ -834,7 +834,7 @@ jobs:
             exit 1
           fi
           FW_SHA=$(sha256sum /tmp/hailo8_fw.bin | awk '{print $1}')
-          if ! printf '%s' "$FW_SHA" | grep -qE '^[0-9a-f]{64}$'; then
+          if ! grep -qE '^[0-9a-f]{64}$' <<< "$FW_SHA"; then
             echo "::error title=firmware-fetch::sha256sum returned malformed value: ${FW_SHA}"
             exit 1
           fi

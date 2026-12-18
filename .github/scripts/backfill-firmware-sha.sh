@@ -86,7 +86,7 @@ while IFS=$'\t' read -r tag immutable; do
     fi
 
     sha=$(sha256sum "$fw_tmp" | awk '{print $1}')
-    if ! printf '%s' "$sha" | grep -qE '^[0-9a-f]{64}$'; then
+    if ! grep -qE '^[0-9a-f]{64}$' <<< "$sha"; then
         echo "  ${tag}: ERROR malformed sha256: ${sha}" >&2
         failed=$((failed+1))
         continue

@@ -418,12 +418,12 @@ main() {
             || { echo "ERROR: checksum verification failed for hailo.raw from release ${tag}" >&2; exit 1; }
         fw_version=$(printf '%s' "$tag" | sed -n 's/.*hailo\([0-9][0-9.]*\).*/\1/p')
         fw_version="${fw_version%.}"
-        if ! printf '%s' "$fw_version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+        if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<< "$fw_version"; then
             echo "ERROR: could not read the HailoRT version from release tag '${tag}'" >&2
             exit 1
         fi
         fw_sha=$(tr -d '[:space:]' < "${WORK_DIR}/firmware.sha256")
-        if ! printf '%s' "$fw_sha" | grep -qE '^[0-9a-f]{64}$'; then
+        if ! grep -qE '^[0-9a-f]{64}$' <<< "$fw_sha"; then
             echo "ERROR: firmware.sha256 from release ${tag} is not a 64-char hex sha256" >&2
             exit 1
         fi
