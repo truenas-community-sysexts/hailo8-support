@@ -226,7 +226,12 @@ def covering_release(releases, key, kver, tag_prefix, driver):
         hdr = HDR_RE.search(body)
         if is_preview_release(tag, hdr):
             continue
-        if hdr and tt.train_key(hdr.group(1)) != key:
+        built = hdr.group(1) if hdr else ""
+        if not built:
+            # A headerless v-tag still names its version; a k-tag does not.
+            tm = re.match(rf"v(.+?)-{re.escape(tag_prefix)}", tag)
+            built = tm.group(1) if tm else ""
+        if built and tt.train_key(built) != key:
             continue
         if token not in tag:
             continue
