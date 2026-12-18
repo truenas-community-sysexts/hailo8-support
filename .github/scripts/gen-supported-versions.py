@@ -64,7 +64,7 @@ VERIFIED_RE = re.compile(r"^[ \t]*<!--\s*verified-train:\s*([^\s>]+?)\s*-->", re
 
 def train_key(version):
     """Train key of a TrueNAS version, the installer's rule: the major
-    version from 26 on (every 26.x release, betas included, is one train),
+    version from 26 on (every 27.x release, RCs included, is one train),
     major.minor before that. '' when the version has none."""
     major, dot, rest = version.partition(".")
     if not major.isdigit():
