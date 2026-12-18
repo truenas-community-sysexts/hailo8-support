@@ -72,8 +72,8 @@ RELEASES = [
             kver="6.12.91-production+truenas"),
     release("v25.10.5-hailo4.21.0-r40", "25.10.5",
             kver="6.12.93-production+truenas", prerelease=True),
-    # A preview build signed off on train 26: it stays a prerelease, and
-    # only its verified-train line approves it.
+    # A preview build signed off on train 26 but still a prerelease: only
+    # its verified-train line approves it.
     release("v26.0.0-BETA.2-hailo4.21.0-r38", "26.0.0-BETA.2",
             kver="6.18.23-production+truenas", prerelease=True, trains=["26"]),
     release("v25.04.1-hailo4.20.0-r5", "25.04.1"),

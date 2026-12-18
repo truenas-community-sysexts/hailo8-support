@@ -19,16 +19,22 @@ This means we can skip scale-build entirely, reducing build time from ~5-6 hours
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│  Single GitHub Actions Job (runner resolved per-build)       │
+│  Job 1: resolve (ubuntu-latest)                              │
+│  Read the version's train from tracked-versions.json:        │
+│  ISO URL, pinned runner, train name                          │
+├──────────────────────────────────────────────────────────────┤
+│  Job 2: build (the train's pinned runner)                    │
 │                                                              │
 │  1. Download TrueNAS ISO (cached)                            │
 │  2. Extract kernel headers from nested squashfs (cached)     │
 │  3. Detect real kernel version from headers                  │
-│  4. Clone hailort-drivers → build hailo_pci.ko (gcc-12)     │
-│  5. Clone hailort → build libhailort + hailortcli (cached)  │
+│  4. Clone hailort-drivers → build hailo_pci.ko (kernel gcc)  │
+│  5. Clone hailort → build libhailort + hailortcli (cached)   │
 │  6. Assemble sysext tree (NO firmware, NO depmod)            │
-│  7. mksquashfs → hailo.raw (zstd compressed)                │
-│  8. Create GitHub release                                    │
+│  7. mksquashfs → hailo.raw (zstd compressed)                 │
+├──────────────────────────────────────────────────────────────┤
+│  Job 3: release (ubuntu-latest)                              │
+│  Publish a pre-release, open its hardware-test issue         │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -36,7 +42,7 @@ This means we can skip scale-build entirely, reducing build time from ~5-6 hours
 
 The runner image must match the Debian release of the TrueNAS train being built (the runner's GLIBC must be <= the TrueNAS rootfs's). For example, Debian Bookworm (GLIBC 2.36, TrueNAS 25.10) builds on **ubuntu-22.04** (GLIBC 2.35); Ubuntu 24.04 (GLIBC 2.39) would produce binaries that won't run on a Bookworm-based rootfs. TrueNAS 27 is on Debian Trixie (GLIBC 2.41) and builds on **ubuntu-24.04**.
 
-The kernel module is compiled with **gcc-12** because the TrueNAS kernel was built with GCC 12, which uses `-ftrivial-auto-var-init=zero` - a flag not supported by GCC 11 (ubuntu-22.04's default). The userspace components (hailortcli, libhailort) are built with the default GCC 11, which is fine for GLIBC compatibility.
+The kernel module is compiled with the same GCC major version that built the TrueNAS kernel, read from the kernel headers at build time (`include/config/cc-version-text`, else `include/generated/compile.h`, else a fallback to gcc-12). The 6.6 and 6.12 kernels were built with GCC 12, whose `-ftrivial-auto-var-init=zero` GCC 11 (ubuntu-22.04's default) rejects; the 6.18 kernel of TrueNAS 27 needs gcc-13 or newer, because it passes `-fmin-function-alignment`, which gcc-12 rejects. The userspace components (hailortcli, libhailort) are built with the runner's default GCC, which is fine for GLIBC compatibility.
 
 #### Build runner resolution
 
@@ -52,9 +58,9 @@ Three levels of caching minimize build times:
 | --- | --- | --- | --- |
 | TrueNAS ISO | `truenas-iso-{version}` | The ~1.3 GB ISO download | ~2-3 min |
 | Kernel headers | `kernel-headers-v3-{version}` | Extracted headers + `.real-kver` | ~3-5 min |
-| HailoRT build | `hailort-build-v2-{driver_version}` | Compiled libhailort + hailortcli | ~12 min |
+| HailoRT build | `hailort-build-v3-{runner}-{driver_version}` | Compiled libhailort + hailortcli | ~12 min |
 
-Cache keys include version prefixes (e.g., `v3-`) to allow invalidation when the extraction logic changes.
+Cache keys include version prefixes (e.g., `v3-`) to allow invalidation when the extraction logic changes. The HailoRT key also names the runner, because `libhailort.so` links against the runner's GLIBC.
 
 ### Step Detail: Kernel Header Extraction
 
@@ -68,10 +74,12 @@ TrueNAS-SCALE-25.10.2.1.iso
         └── usr/src/linux-headers-truenas-production-amd64/
 ```
 
+From 27 on (and the 26 betas before it) the ISO is `TrueNAS-<version>.iso` and the outer squashfs is `TrueNAS.update`; the layout inside is the same.
+
 The extraction step:
 
 1. Mounts the ISO
-2. Extracts `rootfs.squashfs` from `TrueNAS-SCALE.update`
+2. Extracts `rootfs.squashfs` from the outer `.update` squashfs (`TrueNAS-SCALE.update`, `TrueNAS.update`, or any other `*.update`)
 3. Extracts `usr/src/linux-headers-*` and `lib/modules/*` from the rootfs
 4. Selects the production headers (prefers `production` keyword, avoids `debug`)
 
@@ -91,10 +99,10 @@ Both `KVER` (header dir name, used for compilation) and `REAL_KVER` (actual kern
 
 ```bash
 cd hailort-drivers/linux/pcie
-make CC=gcc-12 KERNEL_DIR=/path/to/linux-headers-<KVER> all
+make CC=$KERNEL_GCC KERNEL_DIR=/path/to/linux-headers-<KVER> all
 ```
 
-This produces `hailo_pci.ko`. The `CC=gcc-12` is critical - without it, GCC 11 fails on the `-ftrivial-auto-var-init=zero` flag baked into the kernel's build config.
+This produces `hailo_pci.ko`. `KERNEL_GCC` is the kernel's GCC version, detected from the headers (see [Build Environment](#build-environment)). Matching it is critical: an older GCC fails on compiler flags baked into the kernel's build config.
 
 ### Step Detail: HailoRT Build
 
@@ -160,7 +168,7 @@ ExecStart=/bin/bash -c '[ -e /sys/module/hailo_pci ] || /sbin/insmod /usr/lib/mo
 
 This is necessary because `/lib/modules/` is on a read-only ZFS dataset on TrueNAS. `depmod` cannot write module dependency files, so `modprobe` cannot find the module. `insmod` bypasses module dependency resolution entirely, loading the `.ko` directly by path.
 
-The `[ -e /sys/module/hailo_pci ]` guard makes the unit idempotent: the PREINIT script normally loads the module before `multi-user.target`, so by the time this service runs the module is already in the kernel and the insmod is skipped. The unit still acts as a backup if PREINIT registration is broken (e.g., midclt failed during install) - and a real insmod failure (version mismatch, missing device) is still surfaced rather than swallowed by `ExecStart=-`.
+The `[ -e /sys/module/hailo_pci ]` guard makes the unit idempotent: the PREINIT script normally loads the module before `multi-user.target`, so by the time this service runs the module is already in the kernel and the insmod is skipped. The unit ships inside the sysext, so it only exists once PREINIT has merged the sysext: it retries the insmod after PREINIT, but it is no backup for a missing or broken PREINIT registration (e.g., midclt failed during install). A real insmod failure (version mismatch, missing device) is still surfaced rather than swallowed by `ExecStart=-`.
 
 ## TrueNAS Sysext Activation
 
@@ -176,17 +184,22 @@ TrueNAS does **not** use the standard `systemd-sysext merge` path (`/var/lib/ext
 
 `systemd-sysext` loop-mounts whatever the symlink resolves to. `loop_device_make_by_path()` is filesystem-agnostic, so the image can live on the ZFS data pool just as well as on the boot pool, and there is no need to copy it under `/usr/` first. Keeping the only copy on the data pool also means it already survives a TrueNAS update (which reclones `/usr` from scratch).
 
-The activation sequence:
+The activation sequence (`install.sh`):
 
 1. Image already on the data pool at `/mnt/<pool>/.config/hailo/hailo.raw`
-2. Create symlink: `ln -sf /mnt/<pool>/.config/hailo/hailo.raw /run/extensions/hailo.raw`
-3. `systemd-sysext refresh` - merges the sysext via overlayfs
-4. `ldconfig` - updates shared library cache
+2. `rm -f /run/extensions/hailo.raw` and `systemd-sysext unmerge` - drops a previous merge ("No extensions found" is fine; any other unmerge failure stops the install)
+3. Create symlink: `ln -sf /mnt/<pool>/.config/hailo/hailo.raw /run/extensions/hailo.raw`
+4. `systemd-sysext refresh` - merges the sysext via overlayfs
+5. `ldconfig` - updates shared library cache
 
-The deactivation sequence:
+At boot, PREINIT runs steps 3 to 5 only.
 
-1. `rm -f /run/extensions/hailo.raw`
-2. `systemd-sysext refresh` - unmerges
+The deactivation sequence (`restore.sh`):
+
+1. `rmmod hailo_pci` - refused while the module is in use unless `--force` is given, which leaves it loaded until a reboot
+2. `rm -f /run/extensions/hailo.raw`
+3. `systemd-sysext unmerge` - drops the overlay of every sysext
+4. `systemd-sysext refresh` and `ldconfig` - re-merges any other sysext still linked in `/run/extensions/` (e.g. NVIDIA)
 
 Because nothing is written under `/usr/`, neither activation nor deactivation toggles the `/usr` ZFS `readonly` property.
 
@@ -206,7 +219,7 @@ The install script downloads firmware directly from Hailo's S3 bucket:
 https://hailo-hailort.s3.eu-west-2.amazonaws.com/Hailo8/{VERSION}/FW/hailo8_fw.{VERSION}.bin
 ```
 
-The version is extracted from the release tag (e.g., `v25.10.2.1-hailo4.21.0` → `4.21.0`).
+The version is extracted from the release tag (e.g., `k6.12.120-hailo4.21.0-r50` → `4.21.0`).
 
 ### Firmware Injection into Sysext
 
@@ -223,7 +236,7 @@ When the sysext is merged, firmware appears at `/usr/lib/firmware/hailo/hailo8_f
 
 ### Firmware at Boot Time
 
-The PREINIT script does **not** download firmware from the network. The backed-up `hailo.raw` on the pool already contains firmware (it was injected at install time). Restoring the backup restores firmware too. This means:
+The PREINIT script does **not** download firmware from the network. The `hailo.raw` on the pool already contains firmware (it was injected at install time), and PREINIT activates that image in place. This means:
 
 - No network dependency at boot
 - No risk of boot failure if Hailo's servers are down
@@ -241,6 +254,7 @@ The sysext image and its config live on a ZFS data pool (survives OS updates):
 /mnt/<pool>/.config/hailo/
 ├── hailo.raw                ← The sysext image itself (includes firmware), activated in place
 ├── .hailo-driver-version    ← HailoRT version (informational)
+├── .hailo-repo              ← Source GitHub repo (used by preinit for error messages)
 └── hailo-preinit.sh         ← The PREINIT script itself
 ```
 
@@ -269,7 +283,9 @@ The install script selects a persistent storage pool in this order:
 
 1. `--persist-path=PATH` - exact path (highest priority)
 2. `--pool=NAME` - specific pool name → `/mnt/<NAME>/.config/hailo`
-3. **Auto-detect** - first ZFS pool that isn't `boot-pool` → `/mnt/<pool>/.config/hailo`
+3. **Existing config** - the one `/mnt/*/.config/hailo` directory left by an earlier install
+4. **Only data pool** - when the box has exactly one ZFS pool besides `boot-pool` → `/mnt/<pool>/.config/hailo`
+5. **Prompt** - otherwise (several pools, or several existing config dirs) the installer asks on the terminal; with no controlling terminal it exits and asks for `--pool` or `--persist-path`
 
 ## Read-Only Filesystem Constraints
 

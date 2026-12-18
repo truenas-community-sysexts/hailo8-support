@@ -14,8 +14,8 @@
 #
 # What it does:
 #   1. Reads the TrueNAS version (midclt call system.info) and derives the
-#      train: the major version from 26 on (every 26.x release, betas
-#      included, is train 26), major.minor before that (25.10). Reads the
+#      train: the major version from 26 on (every 27.x release, RCs
+#      included, is train 27), major.minor before that (25.10). Reads the
 #      running kernel (uname -r).
 #   2. Lists this repo's releases and picks the newest build approved for
 #      that train and built for that exact kernel (and, since the sysext
@@ -68,8 +68,8 @@ except Exception:
     return 1
 }
 
-# Train key of a TrueNAS version: the major version from 26 on (26.0.0-BETA.3
-# and 26.1.2 are both train 26), major.minor before that (25.10.7 is 25.10,
+# Train key of a TrueNAS version: the major version from 26 on (27.0.0-RC.1
+# and 27.1.2 are both train 27), major.minor before that (25.10.7 is 25.10,
 # 25.04.2.6 is 25.04). Fails on anything else. The selection's train_key
 # applies the same rule to the version in a release's notes header.
 truenas_train_key() {
@@ -175,7 +175,7 @@ def target_kernel(release):
 # Train guard (hailo divergence from coral): the sysext also ships userspace
 # (libhailort, hailortcli) built against a train's base system, so a kernel
 # match is only served from the box's own TrueNAS train. The train key is the
-# major version from 26 on (every 26.x release, betas included, is one train)
+# major version from 26 on (every 27.x release, RCs included, is one train)
 # and major.minor before that; a release with no parseable notes header
 # passes (legacy releases are handled by the version fallback).
 hdr_re = re.compile(r'for TrueNAS SCALE (\S+)')

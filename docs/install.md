@@ -29,25 +29,25 @@ Options go after `bash -s --`. Anything `get.sh` does not consume is passed to t
 
 Nothing untested is installed, on stable or preview (beta) systems. Every build is published as a pre-release with a hardware-test issue, and a release is **approved** for a TrueNAS train when either:
 
-- its notes carry `<!-- verified-train: <train> -->` for that train. `promote.yml` writes it when the build's hardware-test issue is closed as completed; the train is the one the build was made for (from the notes header). A stable build is also promoted to a full release at that point. A preview build stays a pre-release for good; the marker alone approves it; or
-- it is a full release with no `verified-train` marker at all: promoted before per-train sign-off, so approved for every train.
+- its notes carry `<!-- verified-train: <train> -->` for that train. `promote.yml` writes it when the build's hardware-test issue is closed as completed; the train is the one the build was made for (from the notes header). The build, stable or preview, is also promoted to a full release at that point; or
+- it is a stable full release with no `verified-train` marker at all: promoted before per-train sign-off, so approved for every train. This never covers a preview build: a preview release with no marker is approved for no train.
 
 The **train** is the major version from 26 on (every 27.x release, RCs included, is train `27`; TrueNAS 26 was renamed 27 at its first RC) and major.minor before that (`25.10`, `25.04`). A build must also target your exact running kernel, and come from your train (the train guard: the sysext ships userspace built against that train's base system). A stable system never installs a preview (beta) build. With no approved build for your kernel the installer stops and names the hardware-test issue that is waiting; see [troubleshooting](troubleshooting.md#no-approved-build-for-your-kernel-yet).
 
 ## Installing a Specific Version
 
-Release tags encode the kernel the build targets: `k<kernel>-hailo<driver>-r<run>` (e.g., `k6.12.91-hailo4.21.0-r41`). Releases published before the kernel-keyed migration keep their older `v<truenas>-hailo<driver>` tags (e.g., `v25.10.2.1-hailo4.21.0`); both install the same way. The README supported versions table maps TrueNAS versions to the release serving them.
+Release tags encode the kernel the build targets: `k<kernel>-hailo<driver>-r<run>` (e.g., `k6.12.120-hailo4.21.0-r50`). Releases published before the kernel-keyed migration keep their older `v<truenas>-hailo<driver>-r<run>` tags (e.g., `v25.10.5-hailo4.21.0-r40`); both install the same way. The README supported versions table maps TrueNAS versions to the release serving them.
 
 To install a specific release, pin it with `--release` (no selection, so this also installs a build that is not approved yet, for example to hardware-test it):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/truenas-community-sysexts/hailo8-support/main/get.sh | sudo bash -s -- --release=k6.12.91-hailo4.21.0-r41
+curl -fsSL https://raw.githubusercontent.com/truenas-community-sysexts/hailo8-support/main/get.sh | sudo bash -s -- --release=k6.12.120-hailo4.21.0-r50
 ```
 
 Or download a release's files and install its `hailo.raw` by hand. A local image needs the HailoRT version (from the tag) and the release's `firmware.sha256`:
 
 ```bash
-TAG=k6.12.91-hailo4.21.0-r41
+TAG=k6.12.120-hailo4.21.0-r50
 BASE=https://github.com/truenas-community-sysexts/hailo8-support/releases/download/$TAG
 for f in hailo.raw hailo.raw.sha256 install.sh firmware.sha256; do curl -fsSL "$BASE/$f" -o "$f"; done
 sha256sum -c hailo.raw.sha256
@@ -126,7 +126,9 @@ The install script selects a pool in this order:
 
 1. `--persist-path=PATH` - use this exact path (highest priority)
 2. `--pool=NAME` - use `/mnt/<NAME>/.config/hailo`
-3. **Auto-detect** - first ZFS pool that isn't `boot-pool`
+3. **Existing config** - the one `/mnt/*/.config/hailo` directory left by an earlier install
+4. **Only data pool** - when the box has exactly one ZFS pool besides `boot-pool`
+5. **Prompt** - otherwise (several pools, or several existing config dirs) the installer asks on the terminal; with no controlling terminal it exits and asks for `--pool` or `--persist-path`
 
 The PREINIT script finds the config at boot by scanning `/mnt/*/.config/hailo/`, so it works even if the pool name changes.
 
