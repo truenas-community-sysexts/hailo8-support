@@ -417,7 +417,7 @@ jobs:
             # value is whatever follows the first "=", unquoted.
             value=$(printf '%s\n' "$line" \
               | sed -E 's/^[^=]*=[[:space:]]*["'"'"']?([^"'"'"' #]+)["'"'"']?.*$/\1/')
-            if ! printf '%s' "$value" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<< "$value"; then
               echo "::error title=Frigate pin parser::${label} ${var} is not a clean X.Y.Z release: '${value}'"
               echo "ERROR: ${label} ${var} is not a clean X.Y.Z release: '${value}'" >&2
               echo "  raw line: ${line}" >&2

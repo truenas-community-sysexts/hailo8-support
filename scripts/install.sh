@@ -53,7 +53,9 @@ do_check() {
     fi
 
     # 2. Kernel module loaded
-    if lsmod 2>/dev/null | awk '{print $1}' | grep -qx hailo_pci; then
+    # awk reads all of its input: an early-exiting grep -q would SIGPIPE lsmod,
+    # and pipefail would turn a match into a failure.
+    if lsmod 2>/dev/null | awk '$1 == "hailo_pci" {f = 1} END {exit !f}'; then
         record_pass "Kernel module hailo_pci loaded"
     else
         record_fail "Kernel module hailo_pci not loaded" \
@@ -71,7 +73,7 @@ do_check() {
     fi
 
     # 4. Sysext merged into /usr
-    if systemd-sysext list 2>/dev/null | awk '{print $1}' | grep -qx hailo; then
+    if systemd-sysext list 2>/dev/null | awk '$1 == "hailo" {f = 1} END {exit !f}'; then
         record_pass "Sysext merged into /usr"
     else
         record_warn "Sysext not currently merged" \
@@ -153,7 +155,7 @@ do_check() {
         if [ -z "$preinit_log" ]; then
             record_warn "No hailo-preinit entries this boot" \
                 "PREINIT may not be registered yet — reboot after install, or re-run install.sh"
-        elif printf '%s' "$preinit_log" | grep -q '^ERROR:'; then
+        elif grep -q '^ERROR:' <<< "$preinit_log"; then
             preinit_last=$(printf '%s' "$preinit_log" | grep '^ERROR:' | head -1)
             record_fail "PREINIT logged an error this boot: ${preinit_last}" \
                 "see docs/troubleshooting.md and full log: journalctl -b -t hailo-preinit"
@@ -673,14 +675,14 @@ for arg in "$@"; do
         --dry-run) DRY_RUN=1 ;;
         --expected-firmware-sha=*)
             EXPECTED_FW_SHA="${arg#*=}"
-            if ! printf '%s' "$EXPECTED_FW_SHA" | grep -qE '^[0-9a-f]{64}$'; then
+            if ! grep -qE '^[0-9a-f]{64}$' <<< "$EXPECTED_FW_SHA"; then
                 echo "ERROR: --expected-firmware-sha= requires a 64-char lowercase hex sha256" >&2
                 exit 2
             fi
             ;;
         --firmware-version=*)
             LOCAL_FW_VERSION="${arg#*=}"
-            if ! printf '%s' "$LOCAL_FW_VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<< "$LOCAL_FW_VERSION"; then
                 echo "ERROR: --firmware-version= requires X.Y.Z (e.g., 4.21.0)" >&2
                 exit 2
             fi
@@ -891,7 +893,7 @@ else
     PUBLISHED_FW_SHA="$EXPECTED_FW_SHA"
 fi
 
-if ! printf '%s' "$PUBLISHED_FW_SHA" | grep -qE '^[0-9a-f]{64}$'; then
+if ! grep -qE '^[0-9a-f]{64}$' <<< "$PUBLISHED_FW_SHA"; then
     echo "ERROR: Expected firmware sha256 is not a 64-char hex string: '${PUBLISHED_FW_SHA}'" >&2
     exit 1
 fi
@@ -969,7 +971,7 @@ RUNNING_KVER=$(uname -r)
 # would kill the script before the no-module-directory diagnostic prints.
 IMAGE_MODULE_DIRS=$(unsquashfs -l "${WORK_DIR}/hailo.raw" 'usr/lib/modules/*' 2>/dev/null \
     | sed -n 's|^squashfs-root/usr/lib/modules/\([^/]*\)/.*|\1|p' | sort -u) || true
-if ! printf '%s\n' "$IMAGE_MODULE_DIRS" | grep -qxF "$RUNNING_KVER"; then
+if ! grep -qxF "$RUNNING_KVER" <<< "$IMAGE_MODULE_DIRS"; then
     echo "ERROR: this hailo.raw was not built for the running kernel (${RUNNING_KVER})." >&2
     if [ -n "$IMAGE_MODULE_DIRS" ]; then
         echo "  Kernels in the image:" >&2
@@ -1015,7 +1017,7 @@ echo "Removing old hailo sysext symlink..."
 if_real rm -f /run/extensions/hailo.raw
 if [ "$DRY_RUN" != "1" ]; then
     UNMERGE_ERR=$(systemd-sysext unmerge 2>&1) || {
-        if printf '%s' "$UNMERGE_ERR" | grep -qi "no extensions"; then
+        if grep -qi "no extensions" <<< "$UNMERGE_ERR"; then
             true  # nothing was merged, harmless
         else
             echo "ERROR: systemd-sysext unmerge failed: ${UNMERGE_ERR}" >&2
