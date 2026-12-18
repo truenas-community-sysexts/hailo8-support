@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '0 6 * * *'  # Daily at 06:00 UTC
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Print the plan and the tracked-versions diff; commit and dispatch nothing'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -52,222 +57,11 @@ jobs:
           import json
           with open('.github/tracked-versions.json') as f:
               s = json.load(f)
-          print(f"truenas_version={s['truenas']['version']}")
-          print(f"train={s['truenas']['train']}")
           print(f"preview_version={s['truenas_preview']['version']}")
-          print(f"preview_train={s['truenas_preview']['train']}")
           print(f"preview_runner={s['truenas_preview']['runner']}")
           print(f"preview_channel_url={s['truenas_preview']['channel_url']}")
           print(f"hailo_driver={s['hailo']['driver']}")
           PY
-
-      # ─────────────────────────────────────────────────────────────────────
-      # TrueNAS check: pick the latest stable scale-build tag, resolve its
-      # train from the download.truenas.com listing, and gate on the matching
-      # ISO actually being published. Tags can land hours or days before the
-      # ISO; defer the bump rather than fail mid-build.
-      # ─────────────────────────────────────────────────────────────────────
-      - name: Check for new TrueNAS release
-        id: truenas
-        env:
-          CURRENT_VERSION: ${{ steps.tracked.outputs.truenas_version }}
-          CURRENT_TRAIN: ${{ steps.tracked.outputs.train }}
-          # Public scale-build tag listing — default GITHUB_TOKEN's 5000/hr
-          # quota is plenty for these read-only API calls; the app token is
-          # used only for the push to main and the build dispatch.
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -o pipefail
-          echo "Currently tracked: ${CURRENT_VERSION} on train ${CURRENT_TRAIN}"
-
-          if ! TAGS_JSON=$(curl -fsSL "https://api.github.com/repos/truenas/scale-build/tags?per_page=100" \
-              -H "Authorization: Bearer ${GH_TOKEN}"); then
-            echo "::error title=TrueNAS check::failed to fetch scale-build tags"
-            exit 1
-          fi
-
-          # Stable tags are TS- followed by a purely-numeric dotted version
-          # (e.g. TS-25.10.3, TS-25.10.3.1). Any non-numeric suffix
-          # (BETA, RC, ALPHA, MASTER, ...) is a pre-release and excluded.
-          LATEST_TAG=$(printf '%s' "$TAGS_JSON" | python3 -c "
-          import sys, json, re
-          tags = json.load(sys.stdin)
-          stable_re = re.compile(r'^TS-(\d+(?:\.\d+)+)$')
-          stable = [(m.group(1), t['name']) for t in tags
-                    if (m := stable_re.match(t['name']))]
-          if not stable:
-              sys.exit(0)
-          stable.sort(key=lambda v: [int(p) for p in v[0].split('.')])
-          print(stable[-1][1])
-          ")
-
-          if [ -z "$LATEST_TAG" ]; then
-            echo "::error title=TrueNAS check::no stable tags found in scale-build (parser likely broken)"
-            exit 1
-          fi
-
-          LATEST_VERSION="${LATEST_TAG#TS-}"
-          echo "Latest scale-build tag: ${LATEST_TAG} (version: ${LATEST_VERSION})"
-
-          if [ "$LATEST_VERSION" = "$CURRENT_VERSION" ]; then
-            echo "No new TrueNAS release"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # Defense against tag deletions / numeric regressions.
-          HIGHER=$(printf '%s\n%s\n' "$CURRENT_VERSION" "$LATEST_VERSION" | python3 -c "
-          import sys
-          versions = [line.strip() for line in sys.stdin if line.strip()]
-          versions.sort(key=lambda v: [int(p) for p in v.split('.')])
-          print(versions[-1])
-          ")
-          if [ "$HIGHER" != "$LATEST_VERSION" ]; then
-            echo "Latest tag ${LATEST_VERSION} is not higher than tracked ${CURRENT_VERSION} — ignoring"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # Resolve train name from the download.truenas.com listing.
-          if ! LISTING=$(curl -fsSL "https://download.truenas.com/"); then
-            echo "::error title=TrueNAS check::failed to fetch download.truenas.com listing"
-            exit 1
-          fi
-
-          TRAIN_COUNT=$(printf '%s' "$LISTING" | python3 -c "
-          import sys, re
-          trains = sorted(set(re.findall(r'TrueNAS-SCALE-([A-Z][a-zA-Z]+)/', sys.stdin.read())))
-          print(len(trains))
-          ")
-          # download.truenas.com historically lists 3+ trains (Angelfish, Cobia,
-          # Dragonfish, Electric Eel, Fangtooth, Goldeye, ...). Fewer than 3
-          # means the page is truncated, rate-limited, or the HTML changed.
-          if [ "$TRAIN_COUNT" -lt 3 ]; then
-            echo "::error title=TrueNAS check::download.truenas.com listing has only ${TRAIN_COUNT} train references — looks broken or rate-limited"
-            exit 1
-          fi
-
-          MATCHED_TRAINS=$(printf '%s' "$LISTING" | LATEST_VERSION="$LATEST_VERSION" python3 -c "
-          import sys, os, re
-          version = os.environ['LATEST_VERSION']
-          listing = sys.stdin.read()
-          pattern = re.compile(r'TrueNAS-SCALE-([A-Z][a-zA-Z]+)/' + re.escape(version) + r'/')
-          for t in sorted(set(pattern.findall(listing))):
-              print(t)
-          ")
-
-          NUM_MATCHES=$(printf '%s' "$MATCHED_TRAINS" | python3 -c "
-          import sys
-          print(sum(1 for line in sys.stdin if line.strip()))
-          ")
-
-          if [ "$NUM_MATCHES" -eq 0 ]; then
-            echo "Tag ${LATEST_VERSION} found in scale-build, but not yet listed on download.truenas.com under any train. Will retry on next scheduled run."
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [ "$NUM_MATCHES" -gt 1 ]; then
-            echo "::error title=TrueNAS check::version ${LATEST_VERSION} appears under multiple trains — refusing to guess"
-            echo "Matched trains:" >&2
-            printf '%s' "$MATCHED_TRAINS" | sed 's/^/  /' >&2
-            exit 1
-          fi
-
-          NEW_TRAIN=$(printf '%s' "$MATCHED_TRAINS" | python3 -c "
-          import sys
-          for line in sys.stdin:
-              s = line.strip()
-              if s:
-                  print(s)
-                  break
-          ")
-          echo "Resolved train for ${LATEST_VERSION}: ${NEW_TRAIN}"
-
-          # ISO-file gate: the directory exists, but the ISO itself may still
-          # be uploading. HEAD-check the actual file URL.
-          ISO_URL="https://download.truenas.com/TrueNAS-SCALE-${NEW_TRAIN}/${LATEST_VERSION}/TrueNAS-SCALE-${LATEST_VERSION}.iso"
-          if ! curl -fsI "$ISO_URL" >/dev/null 2>&1; then
-            echo "ISO not yet published at ${ISO_URL}. Will retry on next scheduled run."
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [ "$NEW_TRAIN" != "$CURRENT_TRAIN" ]; then
-            echo "::notice title=TrueNAS train rollover::train moved from ${CURRENT_TRAIN} to ${NEW_TRAIN} (version ${LATEST_VERSION})"
-          fi
-
-          echo "New TrueNAS release detected, train resolved, ISO is published."
-          {
-            echo "changed=true"
-            echo "version=${LATEST_VERSION}"
-            echo "train=${NEW_TRAIN}"
-          } >> "$GITHUB_OUTPUT"
-
-      # ─────────────────────────────────────────────────────────────────────
-      # Kernel coverage gate: the sysext binds to the kernel, not the TrueNAS
-      # version string, and point releases usually reuse the previous kernel.
-      # Resolve the new version's kernel from its rootfs.mtree manifest (small
-      # text fetch, no ISO); if a release for (kernel, current driver) already
-      # exists, no build is needed; only one APPROVED for the new version's
-      # train (promoted, or signed off for that train) lets the tracked
-      # version advance (see check-kernel-coverage.py). Coverage only counts
-      # once the Latest release is kernel-keyed: the one-line installer runs
-      # Latest's install.sh, and a pre-migration one matches exact versions
-      # only. An unresolvable kernel or Latest falls through to "build", the
-      # safe default.
-      # ─────────────────────────────────────────────────────────────────────
-      - name: Resolve kernel and check coverage
-        id: kernel
-        if: steps.truenas.outputs.changed == 'true'
-        env:
-          NEW_VERSION: ${{ steps.truenas.outputs.version }}
-          NEW_TRAIN: ${{ steps.truenas.outputs.train }}
-          CURRENT_DRIVER: ${{ steps.tracked.outputs.hailo_driver }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -o pipefail
-          MTREE_URL="https://download.truenas.com/TrueNAS-SCALE-${NEW_TRAIN}/${NEW_VERSION}/rootfs.mtree"
-          NEW_KERNEL=$(curl -fsSL "$MTREE_URL" 2>/dev/null \
-            | grep -oE 'usr/lib/modules/[0-9][^/ ]*production[^/ ]*' \
-            | head -1 | sed 's#usr/lib/modules/##') || true
-
-          if [ -z "$NEW_KERNEL" ]; then
-            echo "Kernel for ${NEW_VERSION} not resolvable (no rootfs.mtree yet); building."
-            echo "covered=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "Kernel for ${NEW_VERSION}: ${NEW_KERNEL}"
-          export NEW_KERNEL
-
-          # Rollout guard input. A failed lookup leaves LATEST_TAG empty,
-          # which the coverage script treats as not kernel-keyed (build).
-          LATEST_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name' 2>/dev/null) || LATEST_TAG=""
-          echo "Latest release: ${LATEST_TAG:-(lookup failed)}"
-          export LATEST_TAG
-
-          # A transient API or parse failure must not fail the daily check:
-          # the safe default is covered=false (build it).
-          COVERAGE=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            | python3 .github/scripts/check-kernel-coverage.py) || COVERAGE=""
-
-          case "$COVERAGE" in
-            promoted\ *)
-              COVERING_TAG="${COVERAGE#promoted }"
-              echo "::notice title=build skipped::${NEW_VERSION} ships kernel ${NEW_KERNEL}, already covered by release ${COVERING_TAG}, approved for this train; the installer serves this version by kernel match. Tracked versions still update."
-              echo "covered=true" >> "$GITHUB_OUTPUT"
-              ;;
-            pending\ *)
-              COVERING_TAG="${COVERAGE#pending }"
-              echo "::notice title=build skipped::${NEW_VERSION} ships kernel ${NEW_KERNEL}; build ${COVERING_TAG} is awaiting its hardware-test sign-off for this train. No duplicate build is dispatched, and the tracked version does not advance until that release is approved."
-              echo "covered=true" >> "$GITHUB_OUTPUT"
-              echo "covered_pending=true" >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo "No release the one-line installer can serve covers kernel ${NEW_KERNEL} with driver ${CURRENT_DRIVER}; will build."
-              echo "covered=false" >> "$GITHUB_OUTPUT"
-              ;;
-          esac
 
       # ─────────────────────────────────────────────────────────────────────
       # TrueNAS preview (beta/RC) check: previews are not published to
@@ -417,7 +211,7 @@ jobs:
             # value is whatever follows the first "=", unquoted.
             value=$(printf '%s\n' "$line" \
               | sed -E 's/^[^=]*=[[:space:]]*["'"'"']?([^"'"'"' #]+)["'"'"']?.*$/\1/')
-            if ! printf '%s' "$value" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            if ! grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<< "$value"; then
               echo "::error title=Frigate pin parser::${label} ${var} is not a clean X.Y.Z release: '${value}'"
               echo "ERROR: ${label} ${var} is not a clean X.Y.Z release: '${value}'" >&2
               echo "  raw line: ${line}" >&2
@@ -484,30 +278,67 @@ jobs:
           fi
 
       # ─────────────────────────────────────────────────────────────────────
-      # If anything moved, resolve the runner from the post-bump train+version
-      # (TrueNAS bump may have rolled the train; Hailo-only bump uses current).
-      # The runner's GLIBC must be ≤ the TrueNAS rootfs's; resolve-runner.sh
-      # fails loud on an unmapped Debian release — that's the explicit signal.
+      # Stable builds, every supported train at once (plan-stable-builds.py
+      # has the rules). The plan is recomputed from releases and listings
+      # each run, so nothing is lost when a dispatch fails or a release is
+      # deleted: the next run plans it again. It runs after the HailoRT
+      # check so a driver bump plans every kernel for the new driver. It
+      # rewrites tracked-versions.json in place when a train moved; the
+      # write step below commits that.
       # ─────────────────────────────────────────────────────────────────────
-      - name: Resolve build runner
-        id: runner
-        if: >-
-          (steps.truenas.outputs.changed == 'true' && steps.kernel.outputs.covered != 'true') ||
-          steps.hailo.outputs.changed == 'true'
+      - name: Plan stable builds
+        id: plan
         env:
-          # Same composite as TRUENAS_CHANGED: under covered_pending the
-          # dispatch builds the tracked version, so resolve its runner.
-          TRUENAS_EFFECTIVE: ${{ steps.truenas.outputs.changed == 'true' && steps.kernel.outputs.covered_pending != 'true' }}
+          # Read-only API calls; the default token's quota is plenty.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRIVER: ${{ steps.hailo.outputs.driver || steps.tracked.outputs.hailo_driver }}
         run: |
-          if [ "$TRUENAS_EFFECTIVE" = "true" ]; then
-            TRAIN="${{ steps.truenas.outputs.train }}"
-            VERSION="${{ steps.truenas.outputs.version }}"
-          else
-            TRAIN="${{ steps.tracked.outputs.train }}"
-            VERSION="${{ steps.tracked.outputs.truenas_version }}"
-          fi
-          RUNNER=$(.github/scripts/resolve-runner.sh "$TRAIN" "$VERSION")
-          echo "runner=${RUNNER}" >> "$GITHUB_OUTPUT"
+          set -o pipefail
+          # Builds already queued or running (build.yml's run-name), so a
+          # build still in flight is not dispatched twice.
+          INFLIGHT="${RUNNER_TEMP}/inflight.txt"
+          : > "$INFLIGHT"
+          for status in queued in_progress waiting pending requested; do
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yml/runs?status=${status}&per_page=100" \
+              --jq '.workflow_runs[].display_title' >> "$INFLIGHT" \
+              || echo "::warning title=in-flight builds::could not list ${status} build runs"
+          done
+          # Builds that failed in the last 7 days are not retried until then,
+          # so a broken build does not take a dispatch slot every day.
+          FAILED="${RUNNER_TEMP}/failed.txt"
+          SINCE=$(date -u -d '7 days ago' +%Y-%m-%d)
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yml/runs?status=failure&created=>=${SINCE}&per_page=100" \
+            --jq '.workflow_runs[].display_title' > "$FAILED" \
+            || echo "::warning title=failed builds::could not list failed build runs"
+
+          # A failed listing must stop the run: an empty one reads as "no
+          # kernel has a build".
+          RELEASES="${RUNNER_TEMP}/releases.json"
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RELEASES"
+
+          python3 .github/scripts/plan-stable-builds.py \
+            --tracked .github/tracked-versions.json \
+            --kernel-map .github/kernel-map.json \
+            --tag-prefix hailo --driver "$DRIVER" \
+            --inflight "$INFLIGHT" --failed "$FAILED" \
+            < "$RELEASES" >> "$GITHUB_OUTPUT"
+
+      - name: Dry run report
+        if: ${{ inputs.dry_run }}
+        env:
+          BUILDS: ${{ steps.plan.outputs.builds }}
+          SUMMARY: ${{ steps.plan.outputs.summary }}
+          PREVIEW_CHANGED: ${{ steps.preview.outputs.changed }}
+          NEW_PREVIEW_VERSION: ${{ steps.preview.outputs.version }}
+          HAILO_CHANGED: ${{ steps.hailo.outputs.changed }}
+          NEW_HAILO_DRIVER: ${{ steps.hailo.outputs.driver }}
+        run: |
+          echo "Dry run: nothing is committed or dispatched."
+          echo "Stable builds planned: ${BUILDS}"
+          echo "Trains moved: ${SUMMARY:-none}"
+          echo "Preview moved: ${PREVIEW_CHANGED:-false} ${NEW_PREVIEW_VERSION}"
+          echo "HailoRT moved: ${HAILO_CHANGED:-false} ${NEW_HAILO_DRIVER}"
+          git diff -- .github/tracked-versions.json
 
       # ─────────────────────────────────────────────────────────────────────
       # Single commit covering whichever fields actually moved. The state
@@ -515,28 +346,24 @@ jobs:
       # workflow file changes are needed. Commit message reflects the
       # combination so `git log` is self-explanatory.
       # ─────────────────────────────────────────────────────────────────────
-      # covered_pending holds the stable version back (see the coverage step);
-      # the composite TRUENAS_CHANGED keeps write, message, and condition agreed.
       - name: Update tracked-versions
         id: write
         if: >-
-          (steps.truenas.outputs.changed == 'true' && steps.kernel.outputs.covered_pending != 'true') ||
+          !inputs.dry_run && (
+          steps.plan.outputs.trains_changed == 'true' ||
           steps.preview.outputs.changed == 'true' ||
-          steps.hailo.outputs.changed == 'true'
+          steps.hailo.outputs.changed == 'true')
         env:
-          TRUENAS_CHANGED: ${{ steps.truenas.outputs.changed == 'true' && steps.kernel.outputs.covered_pending != 'true' }}
-          NEW_TRUENAS_VERSION: ${{ steps.truenas.outputs.version }}
-          NEW_TRAIN: ${{ steps.truenas.outputs.train }}
+          TRAINS_SUMMARY: ${{ steps.plan.outputs.summary }}
           PREVIEW_CHANGED: ${{ steps.preview.outputs.changed }}
           NEW_PREVIEW_VERSION: ${{ steps.preview.outputs.version }}
           NEW_PREVIEW_CHANNEL_URL: ${{ steps.preview.outputs.channel_url }}
           HAILO_CHANGED: ${{ steps.hailo.outputs.changed }}
           NEW_HAILO_DRIVER: ${{ steps.hailo.outputs.driver }}
-          CURRENT_TRAIN: ${{ steps.tracked.outputs.train }}
         run: |
           set -euo pipefail
 
-          # firmware_sha256 is no longer carried in tracked-versions.json —
+          # firmware_sha256 is no longer carried in tracked-versions.json:
           # build.yml computes it per-release and uploads firmware.sha256 as
           # a release asset (see #24). check-releases only updates the
           # driver version here; the build pipeline owns the sha.
@@ -544,9 +371,6 @@ jobs:
           import json, os
           with open('.github/tracked-versions.json') as f:
               s = json.load(f)
-          if os.environ['TRUENAS_CHANGED'] == 'true':
-              s['truenas']['version'] = os.environ['NEW_TRUENAS_VERSION']
-              s['truenas']['train']   = os.environ['NEW_TRAIN']
           if os.environ['PREVIEW_CHANGED'] == 'true':
               s['truenas_preview']['version'] = os.environ['NEW_PREVIEW_VERSION']
               s['truenas_preview']['channel_url'] = os.environ['NEW_PREVIEW_CHANNEL_URL']
@@ -557,14 +381,6 @@ jobs:
               f.write('\n')
           PY
 
-          # Determine the post-update values for the dispatch.
-          if [ "$TRUENAS_CHANGED" = "true" ]; then
-            FINAL_TRUENAS_VERSION="$NEW_TRUENAS_VERSION"
-            FINAL_TRAIN="$NEW_TRAIN"
-          else
-            FINAL_TRUENAS_VERSION="${{ steps.tracked.outputs.truenas_version }}"
-            FINAL_TRAIN="$CURRENT_TRAIN"
-          fi
           if [ "$HAILO_CHANGED" = "true" ]; then
             FINAL_HAILO_DRIVER="$NEW_HAILO_DRIVER"
           else
@@ -573,12 +389,8 @@ jobs:
 
           # Compose a commit message that names whatever moved.
           PARTS=()
-          if [ "$TRUENAS_CHANGED" = "true" ]; then
-            if [ "$NEW_TRAIN" != "$CURRENT_TRAIN" ]; then
-              PARTS+=("TrueNAS ${NEW_TRUENAS_VERSION} (train: ${NEW_TRAIN})")
-            else
-              PARTS+=("TrueNAS ${NEW_TRUENAS_VERSION}")
-            fi
+          if [ -n "$TRAINS_SUMMARY" ]; then
+            PARTS+=("$TRAINS_SUMMARY")
           fi
           if [ "$PREVIEW_CHANGED" = "true" ]; then
             PARTS+=("TrueNAS preview ${NEW_PREVIEW_VERSION}")
@@ -610,66 +422,46 @@ jobs:
             }
           fi
 
-          {
-            echo "truenas_version=${FINAL_TRUENAS_VERSION}"
-            echo "train=${FINAL_TRAIN}"
-            echo "hailo_driver=${FINAL_HAILO_DRIVER}"
-          } >> "$GITHUB_OUTPUT"
+          echo "hailo_driver=${FINAL_HAILO_DRIVER}" >> "$GITHUB_OUTPUT"
 
           # Preview dispatch values (post-write). The ISO URL is derived from
           # channel_url + version so the dispatch can hand build.yml a
           # ready-to-use iso_url override.
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
+          import json, sys
+          sys.path.insert(0, '.github/scripts')
+          from truenas_trains import train_key
           with open('.github/tracked-versions.json') as f:
               s = json.load(f)
           pv = s['truenas_preview']
           ver = pv['version']
           print(f"preview_version={ver}")
-          print(f"preview_train={pv['train']}")
+          print(f"preview_train={train_key(ver)}")
           print(f"preview_runner={pv['runner']}")
           print(f"preview_iso_url={pv['channel_url']}{ver}/TrueNAS-{ver}.iso")
+          # Once its major ships and is tracked as a stable train, the
+          # preview is a leftover RC that nobody runs any more.
+          stable = {train_key(t['version']) for t in s['truenas_trains']}
+          print(f"preview_active={'false' if train_key(ver) in stable else 'true'}")
           PY
 
       # ─────────────────────────────────────────────────────────────────────
-      # Dispatch build.yml. Two independent targets share the current driver:
-      #   - stable: built when TrueNAS stable or the HailoRT driver moved.
-      #   - preview: built when the TrueNAS beta or the driver moved.
-      # So a driver bump produces BOTH a stable and a preview (beta/RC) build ("each
-      # release has both"); a TrueNAS-only bump on one channel builds only that
-      # channel. build.yml publishes every build as a prerelease with no
+      # Dispatch build.yml:
+      #   - stable: every build the plan step listed, each with its train's
+      #     ISO URL and runner.
+      #   - preview: when the TrueNAS beta or the driver moved, while the
+      #     preview's major is not yet a tracked stable train.
+      # build.yml publishes every build as a prerelease with no
       # verified-train marker, so no installer serves it until its hardware
       # test signs it off. A signed-off build becomes a full release for its
       # own train only; preview builds carry the preview-hardware-test label
       # and never install on a stable box.
+      # The preview goes first: its bump is already pushed, so a later run
+      # would not dispatch it again, while a lost stable dispatch is planned
+      # again by the next run.
       # ─────────────────────────────────────────────────────────────────────
-      - name: Trigger stable build
-        if: >-
-          (steps.truenas.outputs.changed == 'true' && steps.kernel.outputs.covered != 'true') ||
-          steps.hailo.outputs.changed == 'true'
-        uses: actions/github-script@v9
-        with:
-          github-token: ${{ steps.app-token.outputs.token }}
-          # The tracked-versions bump is already pushed, so a dispatch lost to a
-          # transient GitHub error is never retried by a later run. Retry 5xx.
-          retries: 4
-          script: |
-            await github.rest.actions.createWorkflowDispatch({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              workflow_id: 'build.yml',
-              ref: 'main',
-              inputs: {
-                truenas_version:      '${{ steps.write.outputs.truenas_version }}',
-                hailo_driver_version: '${{ steps.write.outputs.hailo_driver }}',
-                train_name:           '${{ steps.write.outputs.train }}',
-                runner:               '${{ steps.runner.outputs.runner }}'
-              }
-            });
-            console.log('Dispatched stable build.yml: TrueNAS ${{ steps.write.outputs.truenas_version }} (${{ steps.write.outputs.train }}), HailoRT ${{ steps.write.outputs.hailo_driver }}, runner ${{ steps.runner.outputs.runner }}');
-
       - name: Trigger preview build
-        if: steps.preview.outputs.changed == 'true' || steps.hailo.outputs.changed == 'true'
+        if: ${{ !inputs.dry_run && steps.write.outputs.preview_active == 'true' && (steps.preview.outputs.changed == 'true' || steps.hailo.outputs.changed == 'true') }}
         uses: actions/github-script@v9
         with:
           github-token: ${{ steps.app-token.outputs.token }}
@@ -691,3 +483,32 @@ jobs:
               }
             });
             console.log('Dispatched preview build.yml: TrueNAS ${{ steps.write.outputs.preview_version }} (${{ steps.write.outputs.preview_train }}), HailoRT ${{ steps.write.outputs.hailo_driver }}, runner ${{ steps.write.outputs.preview_runner }}, iso_url ${{ steps.write.outputs.preview_iso_url }}');
+
+      - name: Trigger stable build
+        if: ${{ !inputs.dry_run && steps.plan.outputs.builds != '' && steps.plan.outputs.builds != '[]' }}
+        uses: actions/github-script@v9
+        env:
+          BUILDS: ${{ steps.plan.outputs.builds }}
+          DRIVER: ${{ steps.hailo.outputs.driver || steps.tracked.outputs.hailo_driver }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          # A lost dispatch is planned again by the next run, a day later.
+          # Retry 5xx so a transient GitHub error does not cost that day.
+          retries: 4
+          script: |
+            for (const b of JSON.parse(process.env.BUILDS)) {
+              await github.rest.actions.createWorkflowDispatch({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: 'build.yml',
+                ref: 'main',
+                inputs: {
+                  truenas_version:      b.truenas_version,
+                  hailo_driver_version: process.env.DRIVER,
+                  train_name:           b.train_name,
+                  runner:               b.runner,
+                  iso_url:              b.iso_url
+                }
+              });
+              console.log(`Dispatched stable build.yml: TrueNAS ${b.truenas_version} (${b.train_name}), HailoRT ${process.env.DRIVER}, runner ${b.runner}`);
+            }

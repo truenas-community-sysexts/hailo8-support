@@ -21,10 +21,19 @@ build marked "awaiting hardware test": the installer serves nothing
 unapproved on any channel. The table is a complete coverage map instead of a
 list of what happens to exist.
 
+Trains are matched by train key (27, 25.10), the installer's rule, never by
+the codename in a release header or a kernel-map key. With
+.github/tracked-versions.json given, rows of a train that gets no more
+builds say "end of support": a tracked train past its supported_until, or an
+untracked train older than every tracked one. Existing builds stay listed,
+since the installer still serves them.
+
 Usage (see .github/workflows/update-supported-versions.yml):
     gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-        | gen-supported-versions.py README.md .github/kernel-map.json
+        | gen-supported-versions.py README.md .github/kernel-map.json \
+              .github/tracked-versions.json
 """
+import datetime
 import json
 import re
 import sys
@@ -64,6 +73,50 @@ def train_key(version):
         return major
     minor = re.match(r"[0-9]*", rest).group(0)
     return major + "." + minor if dot and minor else ""
+
+
+def key_order(key):
+    """Sortable form of a train key: '25.10' -> (25, 10), '27' -> (27,)."""
+    return tuple(int(p) for p in key.split("."))
+
+
+def tracked_trains(data):
+    """Stable train entries of tracked-versions.json, either shape: the
+    truenas_trains list, or the older single truenas block."""
+    if not data:
+        return []
+    if "truenas_trains" in data:
+        return data["truenas_trains"]
+    return [data["truenas"]] if "truenas" in data else []
+
+
+def end_of_support_keys(kernel_map, tracked, today, versions=()):
+    """Train keys of the kernel map's versions, and of versions (released
+    ones the map may not hold), that get no more builds. Empty when nothing
+    is tracked (no tracked-versions file given)."""
+    support = {}
+    for entry in tracked:
+        key = train_key(entry.get("version", ""))
+        if key:
+            support[key] = entry.get("supported_until")
+    if not support:
+        return set()
+    oldest = min(key_order(k) for k in support)
+    all_versions = list(versions)
+    for train_versions in (kernel_map.get("trains") or {}).values():
+        all_versions.extend(train_versions)
+    eol = set()
+    for version in all_versions:
+        key = train_key(version)
+        if not key:
+            continue
+        if key in support:
+            until = support[key]
+            if until and today > datetime.date.fromisoformat(until):
+                eol.add(key)
+        elif key_order(key) < oldest:
+            eol.add(key)
+    return eol
 
 
 def truenas_sort_key(version):
@@ -118,6 +171,9 @@ def parse_releases(data):
         releases_by_version.setdefault(version, []).append({
             "version": version,
             "train": train,
+            # install.sh's train guard reads the header only: a release
+            # without one is served on every train.
+            "hdr_key": train_key(version) if hdr else "",
             "kver": ker.group(1) if ker else "",
             "kshort": km.group(1) if km else "",
             # "Gasket driver" -> "Gasket 1.0-18.4"; "MemryX SDK" -> "MemryX SDK 2.1"
@@ -136,7 +192,7 @@ def resolve_ktag_kernels(releases_by_version, kernel_map):
     the Target kernel row, via the kernel map, so they fill their kernel row
     instead of showing "not built yet" while install.sh serves them. Only
     promoted releases resolve: an unpromoted lost-body k-tag cannot be told
-    apart from a preview build (check-kernel-coverage.py, same rule)."""
+    apart from a preview build (plan-stable-builds.py, same rule)."""
     full_by_short = {}
     for train_versions in (kernel_map.get("trains") or {}).values():
         for kver in train_versions.values():
@@ -194,7 +250,7 @@ def newest_per_kernel(releases_by_version, want_prerelease):
             if (r["prerelease"] != want_prerelease or not r["kver"]
                     or is_preview_version(r["version"])):
                 continue
-            key = (r["kver"], r["train"])
+            key = (r["kver"], r["hdr_key"])
             cur = newest.get(key)
             if cur is None or r["published"] > cur["published"]:
                 newest[key] = r
@@ -202,9 +258,9 @@ def newest_per_kernel(releases_by_version, want_prerelease):
 
 
 def for_train(newest, kver, train):
-    """The release install.sh serves for (kernel, train): its train guard
-    refuses cross-train matches, and a release with no header train passes
-    everywhere (lost-body k-tags, same rule as the installer)."""
+    """The release install.sh serves for (kernel, train key): its train
+    guard refuses cross-train matches, and a release whose notes have no
+    header passes everywhere (same rule as the installer)."""
     best = None
     for (k, t), r in newest.items():
         if k != kver or (t and t != train):
@@ -231,11 +287,12 @@ def pending_builds(releases_by_version):
     return newest_per_kernel(releases_by_version, want_prerelease=True)
 
 
-def build_rows(stable, preview, kernel_map, winners, pending=None):
+def build_rows(stable, preview, kernel_map, winners, pending=None, eol=None):
     """One row per train's known stable kernel (built or not), then stable
     releases the kernel match cannot serve (single-version rows), then
-    preview releases."""
+    preview releases. eol holds the train keys at end of support."""
     pending = pending or {}
+    eol = eol or set()
     by_kernel = {}
     mapped_versions = set()
     for train, train_versions in (kernel_map.get("trains") or {}).items():
@@ -250,11 +307,12 @@ def build_rows(stable, preview, kernel_map, winners, pending=None):
             if r and r["kver"] and r["kver"] != kver:
                 print(f"WARNING: release {r['tag']} records kernel {r['kver']} "
                       f"but the kernel map says {kver} for {v}", file=sys.stderr)
-        r = for_train(winners, kver, train)
-        p = for_train(pending, kver, train) if r is None else None
+        key = train_key(versions[0])
+        r = for_train(winners, kver, key)
+        p = for_train(pending, kver, key) if r is None else None
         keyed.append((max(truenas_sort_key(v) for v in versions), {
-            "channel": "Stable", "kver": kver,
-            "versions": version_range(versions),
+            "channel": "Stable", "train": key, "eol": key in eol,
+            "kver": kver, "versions": version_range(versions),
             "driver": r["driver"] if r else (p["driver"] if p else ""),
             "tag": r["tag"] if r else "",
             "url": r["url"] if r else "",
@@ -262,20 +320,23 @@ def build_rows(stable, preview, kernel_map, winners, pending=None):
             "pending_url": p["url"] if p else ""}))
 
     for version, r in stable.items():
+        key = train_key(version)
         if not r["kver"]:
             # A legacy release without a Target kernel row only installs on
             # its exact version (install.sh's fallback), so it keeps its own
             # row naming itself no matter what the map says.
             keyed.append((truenas_sort_key(version), {
-                "channel": "Stable", "kver": "", "versions": version,
+                "channel": "Stable", "train": key, "eol": key in eol,
+                "kver": "", "versions": version,
                 "driver": r["driver"], "tag": r["tag"], "url": r["url"]}))
         elif version not in mapped_versions:
             # A version the map does not know (older train, or a listing gap)
             # keeps its own row so it never drops off, but it names the
             # release the installer would deliver for its kernel.
-            w = for_train(winners, r["kver"], r["train"]) or r
+            w = for_train(winners, r["kver"], key) or r
             keyed.append((truenas_sort_key(version), {
-                "channel": "Stable", "kver": r["kver"], "versions": version,
+                "channel": "Stable", "train": key, "eol": key in eol,
+                "kver": r["kver"], "versions": version,
                 "driver": w["driver"], "tag": w["tag"], "url": w["url"]}))
 
     keyed.sort(key=lambda t: t[0], reverse=True)
@@ -284,23 +345,24 @@ def build_rows(stable, preview, kernel_map, winners, pending=None):
     for version in sorted(preview, key=truenas_sort_key, reverse=True):
         r = preview[version]
         if r.get("pending"):
-            rows.append({"channel": "Preview (beta)", "kver": r["kver"],
+            rows.append({"channel": "Preview (beta)",
+                         "train": train_key(version), "kver": r["kver"],
                          "versions": version, "driver": r["driver"],
                          "tag": "", "url": "",
                          "pending_tag": r["tag"], "pending_url": r["url"],
                          "pending_note": "awaiting hardware test"})
             continue
-        rows.append({"channel": "Preview (beta)", "kver": r["kver"],
-                     "versions": version, "driver": r["driver"],
-                     "tag": r["tag"], "url": r["url"]})
+        rows.append({"channel": "Preview (beta)", "train": train_key(version),
+                     "kver": r["kver"], "versions": version,
+                     "driver": r["driver"], "tag": r["tag"], "url": r["url"]})
     return rows
 
 
 def render_table(rows):
-    lines = ["| Channel | Kernel | TrueNAS versions | Driver | Release |",
-             "| --- | --- | --- | --- | --- |"]
+    lines = ["| Channel | Train | Kernel | TrueNAS versions | Driver | Release |",
+             "| --- | --- | --- | --- | --- | --- |"]
     if not rows:
-        lines.append("| _none_ | - | _no data yet_ | - | - |")
+        lines.append("| _none_ | - | - | _no data yet_ | - | - |")
     for row in rows:
         ker = f"`{row['kver']}`" if row["kver"] else "-"
         if row["url"]:
@@ -312,9 +374,12 @@ def render_table(rows):
                   if row.get("pending_url") else f"`{row['pending_tag']}`")
             rel = f"{pt} _({row.get('pending_note', 'awaiting hardware-test promotion')})_"
         else:
-            rel = "_not built yet_"
+            rel = "_end of support_" if row.get("eol") else "_not built yet_"
+        if row.get("eol") and rel != "_end of support_":
+            rel += " _(end of support)_"
         drv = row["driver"] or "-"
-        lines.append(f"| {row['channel']} | {ker} | {row['versions']} | {drv} | {rel} |")
+        train = row.get("train") or "-"
+        lines.append(f"| {row['channel']} | {train} | {ker} | {row['versions']} | {drv} | {rel} |")
     return lines
 
 
@@ -337,15 +402,15 @@ def read_releases(text):
     return data
 
 
-def main():
-    if len(sys.argv) not in (2, 3):
-        print("usage: gen-supported-versions.py <README.md> [kernel-map.json]",
-              file=sys.stderr)
+def main(today=None):
+    if len(sys.argv) not in (2, 3, 4):
+        print("usage: gen-supported-versions.py <README.md> [kernel-map.json "
+              "[tracked-versions.json]]", file=sys.stderr)
         sys.exit(2)
     readme_path = sys.argv[1]
 
     kernel_map = {}
-    if len(sys.argv) == 3:
+    if len(sys.argv) >= 3:
         try:
             with open(sys.argv[2], encoding="utf-8") as f:
                 kernel_map = json.load(f)
@@ -353,13 +418,23 @@ def main():
             print(f"WARNING: {sys.argv[2]} not found; table lists released "
                   "versions only", file=sys.stderr)
 
+    tracked = []
+    if len(sys.argv) == 4:
+        try:
+            with open(sys.argv[3], encoding="utf-8") as f:
+                tracked = tracked_trains(json.load(f))
+        except FileNotFoundError:
+            print(f"WARNING: {sys.argv[3]} not found; no train is marked "
+                  "end of support", file=sys.stderr)
     data = read_releases(sys.stdin.read())
 
     parsed = parse_releases(data)
+    eol = end_of_support_keys(kernel_map, tracked,
+                              today or datetime.date.today(), parsed.keys())
     resolve_ktag_kernels(parsed, kernel_map)
     stable, preview = served_releases(parsed)
     rows = build_rows(stable, preview, kernel_map, kernel_winners(parsed),
-                      pending_builds(parsed))
+                      pending_builds(parsed), eol)
     table = render_table(rows)
 
     block = BEGIN_LINE + "\n" + "\n".join(table) + "\n" + END_MARK

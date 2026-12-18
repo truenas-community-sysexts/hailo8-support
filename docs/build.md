@@ -29,13 +29,14 @@ Hailo-8 firmware is proprietary and this project does not redistribute it. Inste
 
 ## Automated Updates
 
-A single daily GitHub Actions workflow (`check-releases.yml`, 06:00 UTC) monitors both upstreams and updates `.github/tracked-versions.json`:
+A single daily GitHub Actions workflow (`check-releases.yml`, 06:00 UTC) monitors the upstreams and keeps `.github/tracked-versions.json` current:
 
-- **TrueNAS stable half**: looks for new TrueNAS releases (highest stable `TS-*` tag in `truenas/scale-build`). When the matching ISO is live at `download.truenas.com`, it stages a bump of `truenas.version` (and `truenas.train` on a train rollover).
-- **TrueNAS preview half**: tracks the latest TrueNAS beta or RC (`truenas_preview.version`, e.g. `27.0.0-RC.1`; TrueNAS 26 was renamed 27 at its first RC). Previews are not tagged in `scale-build` and ship no GITMANIFEST. They are published on `iso.sys.truenas.net` in one directory per channel, and the directory moves with the release (`TrueNAS-26-BETA/`, then `TrueNAS-27-RC/`). So this half runs `.github/scripts/latest-preview.py` over the server's root index (every channel) plus the tracked `truenas_preview.channel_url` listing, picks the highest `X.Y.Z-BETA.N` / `-RC.N`, gates on the ISO being uploaded, and moves `truenas_preview.version` and `channel_url` together. The runner is pinned (`truenas_preview.runner`, `ubuntu-24.04`) since there is no GITMANIFEST to auto-resolve from, and the build downloads the ISO via an `iso_url` override.
-- **HailoRT half**: looks for new tags reachable from `hailort-drivers`'s `hailo8` branch, capped at the HailoRT version Frigate pins on `dev` (`HAILORT_VERSION` in `frigate/detectors/plugins/hailo.py`, which must agree with `hailo_version` in `docker/hailo8l/user_installation.sh`). When the cap allows, it stages a bump of `hailo.driver`.
+- **Stable trains**: `tracked-versions.json` lists every supported TrueNAS train (`truenas_trains`), each with its download directory, its pinned build runner and, for an older train, the last day it gets builds (`supported_until`). A train keeps getting builds for two years after the next major ships (25.10 until 2028-12-08); the file holds the current trains and dates. `.github/scripts/plan-stable-builds.py` lists each supported train's downloadable versions on `download.truenas.com`, resolves every version's kernel (from `.github/kernel-map.json`, or the version's `rootfs.mtree`), and plans a build of the newest version shipping any kernel that has no build of the current driver for that train yet. A build waiting for its hardware test, a kept draft, or a build already queued or running counts as built, so nothing is built twice; deleting a release is how to force a rebuild. At most 4 builds are dispatched per run, newest train and newest version first; the rest follow on the next run. The plan is recomputed from scratch every run, so a lost dispatch is simply planned again. A version whose build failed in the last 7 days is skipped with a warning instead of retried daily; fix the cause and run `build.yml` by hand. A version whose kernel cannot be read (no `rootfs.mtree`) is built once, with a warning, in case it ships a new kernel.
+- **New majors**: TrueNAS ships one major a year (27, 28, ...) under `download.truenas.com/TrueNAS-<major>/` and no longer uses codenames. When the first final ISO of a new major appears, the daily check adds it to `truenas_trains` with the preview's runner, and gives the previous newest train two more years of builds unless it already has a `supported_until`. That needs `truenas_preview` to still be on the same major. If the preview has already moved on to the next major, the check adopts nothing and reports an error, and the train has to be added by hand with its runner.
+- **TrueNAS preview**: tracks the latest TrueNAS beta or RC (`truenas_preview.version`, e.g. `27.0.0-RC.1`; TrueNAS 26 was renamed 27 at its first RC). Previews are published on `iso.sys.truenas.net` in one directory per channel, and the directory moves with the release (`TrueNAS-26-BETA/`, then `TrueNAS-27-RC/`). So this half runs `.github/scripts/latest-preview.py` over the server's root index (every channel) plus the tracked `truenas_preview.channel_url` listing, picks the highest `X.Y.Z-BETA.N` / `-RC.N`, gates on the ISO being uploaded, and moves `truenas_preview.version` and `channel_url` together. The runner is pinned (`truenas_preview.runner`); set it by hand when a new major's first beta needs a newer runner.
+- **HailoRT**: looks for new tags reachable from `hailort-drivers`'s `hailo8` branch, capped at the HailoRT version Frigate pins on `dev` (`HAILORT_VERSION` in `frigate/detectors/plugins/hailo.py`, which must agree with `hailo_version` in `docker/hailo8l/user_installation.sh`). When the cap allows, it stages a bump of `hailo.driver`.
 
-If anything moved, the workflow writes the file in one commit and dispatches builds. A **HailoRT bump builds both** the stable (25.x) and preview (beta/RC) targets, so each driver release ships both; a TrueNAS-only bump on one channel builds just that channel. Every build publishes as a pre-release with a hardware-test issue, and nothing installs it until that test signs it off (see [Per-train sign-off](#per-train-sign-off)). **Preview builds stay pre-releases permanently and are never promoted to Latest** (they carry the `preview-hardware-test` label); their sign-off approves them for their own train only (27 for a 27 RC build), so stable installs are unaffected.
+If anything moved, the workflow writes the file in one commit and dispatches builds. A **HailoRT bump rebuilds every supported kernel** (Frigate needs the kernel driver to match its HailoRT exactly), paced by the 4-builds-a-run cap, and builds the preview target too while the preview's major is still in beta or RC (once that major is a tracked stable train, its leftover RC is not rebuilt). Until a rebuilt kernel passes its hardware test, the installer keeps serving that kernel's previous approved build. Run the workflow by hand with **dry_run** checked to see the plan and the `tracked-versions.json` change without committing or dispatching anything. Every build publishes as a pre-release with a hardware-test issue, and nothing installs it until that test signs it off (see [Per-train sign-off](#per-train-sign-off)). A signed-off build, stable or preview (`preview-hardware-test` label), becomes a full release approved for its own train only (27 for a 27 RC build), and a stable system still never installs a preview build.
 
 ## Per-train sign-off
 
@@ -52,30 +53,16 @@ A sysext's kernel modules bind to the exact kernel string (vermagic must
 equal `uname -r`), and TrueNAS point releases usually reuse the previous
 release's kernel. The pipeline is keyed accordingly:
 
-- check-releases.yml resolves a new stable version's kernel from its
-  rootfs.mtree manifest. If a release for that kernel (with the current
-  driver) already exists and is approved for the new version's train
-  (promoted with that train's `verified-train` marker, or a grandfathered
-  full release), no build is dispatched; tracked-versions.json still
-  updates and the installer serves the new version by kernel match. If the
-  only coverage is a build still awaiting its hardware test on that train,
-  no duplicate build is dispatched either, but the tracked version holds
-  until that build is approved (so the kernel keeps a rebuild path if the
-  build is deleted). Preview (BETA/RC) builds never count as coverage.
-- Coverage only counts while the Latest release is kernel-keyed (its tag
-  starts with `k`). The older one-line installer runs the install.sh
-  attached to Latest, and until the first k-tagged build is promoted that
-  is the pre-migration installer, which matches exact TrueNAS versions
-  only; a skipped build would leave the new version with nothing it can
-  serve. So until then, and whenever the Latest lookup fails, every new
-  stable version builds as before. (`get.sh` does not depend on Latest: it
-  runs the approved release's own installer on that release's image.)
-- A new kernel, a driver bump, or an unresolvable kernel always builds.
+- check-releases.yml builds per kernel, not per version: a TrueNAS version
+  whose kernel already has a build of the current driver for its train
+  needs nothing, and the installer serves it by kernel match. Preview
+  (BETA/RC) builds never count, since a stable system never installs one.
+- A new kernel or a driver bump always builds.
 - install.sh (and get.sh, which carries the same selection code) selects
   releases approved for the box's train (see above) by matching `uname -r`
   against the release's `Target kernel` row, falling back to the short
   kernel encoded in a k-tag when a body lost its row (the same rule
-  check-releases' coverage gate uses), then verifies the downloaded image's
+  check-releases' build planner uses), then verifies the downloaded image's
   own `usr/lib/modules/<kernel>` directory before installing. Kernel
   matching is additionally scoped to the box's TrueNAS train, because the
   sysext also ships userspace (libhailort, hailortcli) built against that
@@ -99,9 +86,9 @@ If you need a build for a TrueNAS version or HailoRT version that doesn't have a
 1. **Fork** this repository on GitHub
 2. Go to **Actions** > **Build Hailo Sysext** > **Run workflow**
 3. Fill in the parameters:
-   - **TrueNAS version** - e.g., `25.10.2.1` (must match an existing TrueNAS ISO on the download server)
-   - **HailoRT driver version** - e.g., `4.21.0` (must match a tag in [hailo-ai/hailort-drivers](https://github.com/hailo-ai/hailort-drivers))
-   - **Train name** - e.g., `Goldeye` (must match the train iXsystems publishes the ISO under at `download.truenas.com/TrueNAS-SCALE-<train>/<version>/`; the build uses it to construct the ISO download URL). The current tracked train lives in [`.github/tracked-versions.json`](../.github/tracked-versions.json).
+   - **TrueNAS version** (required) - e.g., `27.0.1` or `25.10.2.1`. The ISO URL and runner come from the version's train in [`.github/tracked-versions.json`](../.github/tracked-versions.json). For a version no tracked train holds (a beta on `iso.sys.truenas.net`, say), also fill in **ISO URL** and **Runner**.
+   - **HailoRT driver version** (required) - e.g., `4.21.0` (must match a tag in [hailo-ai/hailort-drivers](https://github.com/hailo-ai/hailort-drivers))
+   - **Train name** - leave blank. It only labels the release notes header (`Goldeye`, `27`).
 4. The workflow builds `hailo.raw` and creates a GitHub release in your fork (~15-30 min, ~5 min cached)
 5. Install it with `get.sh`, passing `--repo=<you>/<fork> --release=<tag>` after `bash -s --` (pin the tag: the new build is a pre-release that no train has signed off yet), or download `hailo.raw` and install manually
 
@@ -113,4 +100,4 @@ If you need a build for a TrueNAS version or HailoRT version that doesn't have a
 
 ### Version Defaults
 
-The `workflow_dispatch` inputs default to blank. When left blank, the build's `resolve` job reads `.github/tracked-versions.json` at runtime and uses the latest tracked combination (plus auto-resolving the runner from TrueNAS's Debian release). A manual "Run workflow" therefore always targets the latest known-good combo without any extra sync step. You can override any field at dispatch time if you want a different target.
+The TrueNAS version and HailoRT driver version are required: the run title (`Build <version> driver <driver>`) and the concurrency group name the target, so the daily check sees a manual build as in flight and two runs of the same target queue instead of running side by side. The other inputs default to blank, and the build's `resolve` job fills them in at runtime from the version's train in `.github/tracked-versions.json`: its runner, ISO URL and train name.

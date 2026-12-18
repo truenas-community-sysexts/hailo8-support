@@ -2,7 +2,7 @@
 build.yml actually renders.
 
 The header "... for TrueNAS SCALE <version> (<train>)" drives install.sh's
-train guard and stable-channel preview lock, check-kernel-coverage.py's
+train guard and stable-channel preview lock, plan-stable-builds.py's
 train scope and preview exclusion, promote.yml's body-based preview check,
 and gen-supported-versions.py's version/train keys. k-tags carry no TrueNAS
 version, so for new releases the header is the only place those checks can
@@ -18,7 +18,7 @@ from pathlib import Path
 
 from release_fixtures import marker, release
 from test_gen_supported_versions import gsv
-from test_kernel_coverage import run_coverage
+from test_plan_stable_builds import run_coverage
 from test_promote_ranking import ranking_snippet
 from test_release_selection import run_selection
 
@@ -87,7 +87,7 @@ class Coverage(unittest.TestCase):
     def test_same_train_release_covers(self):
         rel = rendered_release("k6.12.99-hailo4.21.0-r1", "25.10.9", "Goldeye", K99)
         self.assertEqual(run_coverage([rel], kver=K99, version="25.10.10"),
-                         "promoted k6.12.99-hailo4.21.0-r1")
+                         "k6.12.99-hailo4.21.0-r1")
 
     def test_train_scope_reads_the_header(self):
         rel = rendered_release("k6.12.99-hailo4.21.0-r1", "25.04.9", "Fangtooth", K99)
@@ -179,7 +179,23 @@ class SignOffChain(unittest.TestCase):
         # The coverage gate agrees for the next version on that kernel.
         self.assertEqual(run_coverage(rels, kver="6.12.105-production+truenas",
                                       version="25.10.8"),
-                         "promoted k6.12.105-hailo4.21.0-r46")
+                         "k6.12.105-hailo4.21.0-r46")
+
+
+    def test_stable_sign_off_with_a_numeric_train_label_approves_27(self):
+        # TrueNAS dropped codenames from 27 on: the header reads "(27)".
+        k = "6.18.67-production+truenas"
+        before, rels = self.chain("k6.18.67-hailo4.21.0-r51", "27.0.1", "27",
+                                  k, preview=False)
+        self.assertNotEqual(before.returncode, 0)
+        self.assertEqual(rels[0]["body"].splitlines()[0],
+                         "## Hailo-8 Sysext for TrueNAS SCALE 27.0.1 (27)")
+        self.assertFalse(rels[0]["prerelease"])
+        self.assertIn(marker("27"), rels[0]["body"])
+        p = run_selection(rels, "27.0.2", k)
+        self.assertEqual(p.stdout, "k6.18.67-hailo4.21.0-r51", p.stderr)
+        # Never across trains, even on the same kernel string.
+        self.assertNotEqual(run_selection(rels, "25.10.9", k).returncode, 0)
 
 
 class SupportedVersionsTable(unittest.TestCase):

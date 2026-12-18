@@ -1,26 +1,28 @@
 name: Build Hailo Sysext
 
+# check-releases.yml reads this title to see which builds are already queued
+# or running, so it never dispatches the same build twice.
+run-name: Build ${{ inputs.truenas_version }} driver ${{ inputs.hailo_driver_version }}
+
 on:
   workflow_dispatch:
     inputs:
       truenas_version:
-        description: 'TrueNAS version (leave blank for latest tracked)'
-        required: false
-        default: ''
+        description: 'TrueNAS version, e.g. 27.0.1 or 25.10.9'
+        required: true
       hailo_driver_version:
-        description: 'HailoRT driver version (leave blank for latest tracked)'
-        required: false
-        default: ''
+        description: 'HailoRT driver version, e.g. 4.21.0'
+        required: true
       train_name:
-        description: 'Train name (leave blank for latest tracked)'
+        description: 'Train label for the release notes header (leave blank for the tracked train: Goldeye, 27, ...)'
         required: false
         default: ''
       runner:
-        description: 'GitHub Actions runner (leave blank to auto-resolve from TrueNAS release)'
+        description: 'GitHub Actions runner (leave blank for the tracked train''s runner)'
         required: false
         default: ''
       iso_url:
-        description: 'Full ISO URL override for non-standard channels (e.g. TrueNAS 26 beta on iso.sys.truenas.net, which has no GITMANIFEST). When set, skips download.truenas.com URL construction; requires an explicit runner. Leave blank for normal builds.'
+        description: 'Full ISO URL override for a version no tracked train holds (a preview on iso.sys.truenas.net, or a one-off). Requires an explicit runner. Leave blank for normal builds.'
         required: false
         default: ''
 
@@ -34,7 +36,8 @@ on:
         required: true
       train_name:
         type: string
-        required: true
+        required: false
+        default: ''
       runner:
         type: string
         required: false
@@ -48,8 +51,11 @@ permissions:
   contents: write
   issues: write
 
+# One group per build target: the daily check dispatches several targets
+# back to back, and a shared group keeps only one pending run, cancelling
+# the others. A second dispatch of the same target still waits its turn.
 concurrency:
-  group: build-release
+  group: build-release-${{ inputs.truenas_version }}-${{ inputs.hailo_driver_version }}
   cancel-in-progress: false
 
 defaults:
@@ -71,7 +77,7 @@ jobs:
         with:
           sparse-checkout: |
             .github/tracked-versions.json
-            .github/scripts/resolve-runner.sh
+            .github/scripts/truenas_trains.py
           sparse-checkout-cone-mode: false
 
       - name: Resolve build parameters
@@ -84,34 +90,34 @@ jobs:
           INPUT_ISO_URL: ${{ inputs.iso_url }}
         run: |
           set -euo pipefail
+          TRAINS=.github/scripts/truenas_trains.py
 
-          TRACKED=$(python3 -c "
-          import json
-          with open('.github/tracked-versions.json') as f:
-              d = json.load(f)
-          print(d['truenas']['version'])
-          print(d['truenas']['train'])
-          print(d['hailo']['driver'])
-          ")
-          TRACKED_VERSION=$(sed -n '1p' <<< "$TRACKED")
-          TRACKED_TRAIN=$(sed -n '2p' <<< "$TRACKED")
-          TRACKED_HAILO=$(sed -n '3p' <<< "$TRACKED")
+          VERSION="$INPUT_TRUENAS_VERSION"
+          HAILO="$INPUT_HAILO_DRIVER_VERSION"
+          # The run title and concurrency group name the target, so both
+          # inputs must be filled in.
+          if [ -z "$VERSION" ] || [ -z "$HAILO" ]; then
+            echo "::error title=resolve::truenas_version and hailo_driver_version are required."
+            exit 1
+          fi
 
-          VERSION="${INPUT_TRUENAS_VERSION:-$TRACKED_VERSION}"
-          TRAIN="${INPUT_TRAIN_NAME:-$TRACKED_TRAIN}"
-          HAILO="${INPUT_HAILO_DRIVER_VERSION:-$TRACKED_HAILO}"
-          RUNNER="${INPUT_RUNNER}"
-
-          if [ -z "$RUNNER" ]; then
-            if [ -n "$INPUT_ISO_URL" ]; then
-              # iso_url override targets a non-standard channel (e.g. 26 beta on
-              # iso.sys.truenas.net) that publishes no GITMANIFEST, so
-              # resolve-runner.sh cannot derive the Debian release. Require the
-              # runner to be pinned explicitly rather than guess.
-              echo "::error title=resolve::iso_url is set but no runner was provided. Non-standard ISO channels have no GITMANIFEST to auto-resolve from; pass an explicit runner (e.g. ubuntu-24.04)."
+          if [ -n "$INPUT_ISO_URL" ]; then
+            # A version no tracked train holds (a preview on
+            # iso.sys.truenas.net, or a one-off): there is no train entry to
+            # take the runner from.
+            if [ -z "$INPUT_RUNNER" ]; then
+              echo "::error title=resolve::iso_url is set but no runner was provided; pass an explicit runner (e.g. ubuntu-24.04)."
               exit 1
             fi
-            RUNNER=$(.github/scripts/resolve-runner.sh "$TRAIN" "$VERSION")
+            ISO_URL="$INPUT_ISO_URL"
+            RUNNER="$INPUT_RUNNER"
+            TRAIN="${INPUT_TRAIN_NAME:-$(python3 "$TRAINS" train-name "$VERSION")}"
+          else
+            # Fails with an ::error when no tracked train holds VERSION.
+            RESOLVED=$(python3 "$TRAINS" resolve "$VERSION")
+            ISO_URL=$(sed -n 's/^iso_url=//p' <<< "$RESOLVED")
+            RUNNER="${INPUT_RUNNER:-$(sed -n 's/^runner=//p' <<< "$RESOLVED")}"
+            TRAIN="${INPUT_TRAIN_NAME:-$(sed -n 's/^train_name=//p' <<< "$RESOLVED")}"
           fi
 
           {
@@ -119,7 +125,7 @@ jobs:
             echo "hailo_driver_version=${HAILO}"
             echo "train_name=${TRAIN}"
             echo "runner=${RUNNER}"
-            echo "iso_url=${INPUT_ISO_URL}"
+            echo "iso_url=${ISO_URL}"
           } >> "$GITHUB_OUTPUT"
 
           echo "Resolved build parameters:"
@@ -127,7 +133,7 @@ jobs:
           echo "  hailo_driver_version=${HAILO}"
           echo "  train_name=${TRAIN}"
           echo "  runner=${RUNNER}"
-          echo "  iso_url=${INPUT_ISO_URL:-(none)}"
+          echo "  iso_url=${ISO_URL}"
 
   build:
     needs: resolve
@@ -180,20 +186,10 @@ jobs:
       - name: Download TrueNAS ISO
         if: steps.iso-cache.outputs.cache-hit != 'true'
         env:
-          ISO_URL_OVERRIDE: ${{ needs.resolve.outputs.iso_url }}
+          # The resolve job always fills this: from the tracked train, or the
+          # iso_url input. Every channel ships a sibling .iso.sha256.
+          ISO_URL: ${{ needs.resolve.outputs.iso_url }}
         run: |
-          # When an iso_url override is supplied, the standard
-          # download.truenas.com/TrueNAS-SCALE-<train>/<ver>/ layout does not
-          # apply (TrueNAS 26 beta lives on iso.sys.truenas.net with no
-          # GITMANIFEST). Use the override verbatim; the beta ISO still ships a
-          # sibling .iso.sha256 so the checksum verification below is unchanged.
-          if [ -n "$ISO_URL_OVERRIDE" ]; then
-            ISO_URL="$ISO_URL_OVERRIDE"
-          else
-            TRAIN="TrueNAS-SCALE-${{ needs.resolve.outputs.train_name }}"
-            VERSION="${{ needs.resolve.outputs.truenas_version }}"
-            ISO_URL="https://download.truenas.com/${TRAIN}/${VERSION}/TrueNAS-SCALE-${VERSION}.iso"
-          fi
           SHA_URL="${ISO_URL}.sha256"
           echo "Downloading: ${ISO_URL}"
           curl -fSL "$ISO_URL" -o /tmp/truenas.iso
@@ -622,7 +618,7 @@ jobs:
           LIBHAILORT=""
           # shellcheck disable=SC2044 # for-in-find is fine: cmake build paths under /tmp/hailort/build have no spaces
           for candidate in $(find /tmp/hailort/build -name "libhailort.so*" -not -type l); do
-            if file "$candidate" | grep -q "ELF"; then
+            if grep -q "ELF" <<< "$(file "$candidate")"; then
               LIBHAILORT="$candidate"
               break
             fi
@@ -655,7 +651,7 @@ jobs:
           HAILORT_CLI=""
           # shellcheck disable=SC2044
           for candidate in $(find /tmp/hailort/build -name "hailortcli" -type f); do
-            if file "$candidate" | grep -q "ELF"; then
+            if grep -q "ELF" <<< "$(file "$candidate")"; then
               HAILORT_CLI="$candidate"
               break
             fi
@@ -744,7 +740,7 @@ jobs:
               fail=1
               return
             fi
-            if ! file "$path" | grep -q 'ELF'; then
+            if ! grep -q 'ELF' <<< "$(file "$path")"; then
               echo "::error title=smoke-test::not an ELF binary: ${rel}"
               file "$path"
               fail=1
@@ -785,7 +781,7 @@ jobs:
             if [ -z "$VERMAGIC" ]; then
               echo "::error title=smoke-test::could not read vermagic from hailo_pci.ko"
               fail=1
-            elif ! printf '%s' "$VERMAGIC" | grep -qF "$REAL_KVER"; then
+            elif ! grep -qF "$REAL_KVER" <<< "$VERMAGIC"; then
               echo "::error title=smoke-test::hailo_pci.ko vermagic does not reference REAL_KVER (${REAL_KVER}); got: ${VERMAGIC}"
               fail=1
             else
@@ -834,7 +830,7 @@ jobs:
             exit 1
           fi
           FW_SHA=$(sha256sum /tmp/hailo8_fw.bin | awk '{print $1}')
-          if ! printf '%s' "$FW_SHA" | grep -qE '^[0-9a-f]{64}$'; then
+          if ! grep -qE '^[0-9a-f]{64}$' <<< "$FW_SHA"; then
             echo "::error title=firmware-fetch::sha256sum returned malformed value: ${FW_SHA}"
             exit 1
           fi

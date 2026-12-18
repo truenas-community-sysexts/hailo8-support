@@ -66,7 +66,7 @@ echo "=== Removing Hailo-8 sysext ==="
 # A held module means the backing .ko and libraries will be pulled out from
 # under running consumers, leaving a half-state that confuses on next operation.
 NEEDS_REBOOT=0
-if lsmod 2>/dev/null | awk '{print $1}' | grep -qx hailo_pci; then
+if lsmod 2>/dev/null | awk '$1 == "hailo_pci" {f = 1} END {exit !f}'; then
     REFCNT=$(lsmod | awk '$1 == "hailo_pci" {print $3}')
     if [ "${REFCNT:-0}" -gt 0 ]; then
         echo "hailo_pci is currently in use (refcount: ${REFCNT})."
@@ -164,6 +164,17 @@ for d in /mnt/*/.config/hailo; do
 done
 
 echo "Persistence cleanup complete"
+
+# An install from before in-place activation copied the image under /usr on
+# the boot pool. It is left alone on purpose (removal means a writable /usr),
+# so say so rather than let it look like a half-finished uninstall.
+LEGACY_RAW=/usr/share/truenas/sysext-extensions/hailo.raw
+if [ -f "$LEGACY_RAW" ]; then
+    echo ""
+    echo "Note: ${LEGACY_RAW} is a copy an older install left on the boot pool."
+    echo "  Nothing reads it, and the next TrueNAS update removes it. To remove it"
+    echo "  sooner, see \"Unused boot-pool copy\" in docs/troubleshooting.md."
+fi
 
 if [ "$NEEDS_REBOOT" = "1" ]; then
     echo ""
