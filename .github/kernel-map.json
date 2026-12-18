@@ -1,5 +1,9 @@
 {
   "trains": {
+    "27": {
+      "27.0.0": "6.18.65-production+truenas",
+      "27.0.1": "6.18.67-production+truenas"
+    },
     "Fangtooth": {
       "25.04.0": "6.12.15-production+truenas",
       "25.04.1": "6.12.15-production+truenas",
