@@ -7,11 +7,11 @@ This project compiles the Hailo driver standalone (~15-30 minutes):
 1. Downloads the TrueNAS ISO for the target version
 2. Extracts kernel headers from the nested rootfs squashfs
 3. Detects the real kernel version (e.g., `6.12.33-production+truenas`)
-4. Compiles `hailo_pci.ko` with gcc-12 against those exact headers
+4. Compiles `hailo_pci.ko` against those exact headers, with the GCC version the kernel was built with (read from the headers)
 5. Builds HailoRT userspace (libhailort, hailortcli) from source
 6. Packages everything as a squashfs sysext image (without firmware)
 
-The runner image is pinned per train in `.github/tracked-versions.json` (`ubuntu-22.04` for 25.10 on Debian Bookworm, `ubuntu-24.04` for 27 on Trixie), so binaries link against a GLIBC that's no newer than the TrueNAS rootfs's. See [Build runner resolution](architecture.md#build-runner-resolution) for the lookup path.
+The runner image is pinned per train in `.github/tracked-versions.json` (`ubuntu-22.04` for 25.10 on Debian Bookworm, `ubuntu-24.04` for 27 on Trixie), so binaries link against a GLIBC that's no newer than the TrueNAS rootfs's. See [Build runner resolution](architecture.md#build-runner-resolution) for how the pins are set.
 
 ## Firmware Handling
 
