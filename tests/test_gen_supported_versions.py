@@ -102,7 +102,7 @@ class KernelRows(unittest.TestCase):
     def test_unpromoted_ktag_with_lost_body_stays_off_the_table(self):
         # With the body gone an unpromoted k-tag cannot be told apart from a
         # preview build, so it must not fill the kernel row or its pending
-        # slot (check-kernel-coverage.py applies the same rule).
+        # slot (plan-stable-builds.py applies the same rule).
         rel = dict(release("k6.12.91-hailo4.21.0-r50", prerelease=True),
                    body="")
         rows = rows_for([rel])

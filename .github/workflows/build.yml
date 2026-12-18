@@ -2,19 +2,17 @@ name: Build Hailo Sysext
 
 # check-releases.yml reads this title to see which builds are already queued
 # or running, so it never dispatches the same build twice.
-run-name: Build ${{ inputs.truenas_version || 'tracked' }} driver ${{ inputs.hailo_driver_version || 'tracked' }}
+run-name: Build ${{ inputs.truenas_version }} driver ${{ inputs.hailo_driver_version }}
 
 on:
   workflow_dispatch:
     inputs:
       truenas_version:
-        description: 'TrueNAS version (leave blank for the newest tracked train)'
-        required: false
-        default: ''
+        description: 'TrueNAS version, e.g. 27.0.1 or 25.10.9'
+        required: true
       hailo_driver_version:
-        description: 'HailoRT driver version (leave blank for latest tracked)'
-        required: false
-        default: ''
+        description: 'HailoRT driver version, e.g. 4.21.0'
+        required: true
       train_name:
         description: 'Train label for the release notes header (leave blank for the tracked train: Goldeye, 27, ...)'
         required: false
@@ -53,8 +51,11 @@ permissions:
   contents: write
   issues: write
 
+# One group per build target: the daily check dispatches several targets
+# back to back, and a shared group keeps only one pending run, cancelling
+# the others. A second dispatch of the same target still waits its turn.
 concurrency:
-  group: build-release
+  group: build-release-${{ inputs.truenas_version }}-${{ inputs.hailo_driver_version }}
   cancel-in-progress: false
 
 defaults:
@@ -91,8 +92,14 @@ jobs:
           set -euo pipefail
           TRAINS=.github/scripts/truenas_trains.py
 
-          VERSION="${INPUT_TRUENAS_VERSION:-$(python3 "$TRAINS" newest)}"
-          HAILO="${INPUT_HAILO_DRIVER_VERSION:-$(python3 -c "import json; print(json.load(open('.github/tracked-versions.json'))['hailo']['driver'])")}"
+          VERSION="$INPUT_TRUENAS_VERSION"
+          HAILO="$INPUT_HAILO_DRIVER_VERSION"
+          # The run title and concurrency group name the target, so both
+          # inputs must be filled in.
+          if [ -z "$VERSION" ] || [ -z "$HAILO" ]; then
+            echo "::error title=resolve::truenas_version and hailo_driver_version are required."
+            exit 1
+          fi
 
           if [ -n "$INPUT_ISO_URL" ]; then
             # A version no tracked train holds (a preview on

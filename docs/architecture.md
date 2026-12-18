@@ -292,17 +292,17 @@ This is why:
 
 ## Automated Version Monitoring
 
-A single daily workflow (`check-releases.yml`, 06:00 UTC) monitors both upstreams and updates `.github/tracked-versions.json`:
+A single daily workflow (`check-releases.yml`, 06:00 UTC) monitors the upstreams and updates `.github/tracked-versions.json`:
 
-### TrueNAS half
+### TrueNAS stable trains
 
-Queries `truenas/scale-build` GitHub tags for the highest stable `TS-*` release. When found:
+`tracked-versions.json` lists every supported train in `truenas_trains`. `.github/scripts/plan-stable-builds.py` reads `download.truenas.com` directly, in both of its layouts: `TrueNAS-SCALE-<codename>/<version>/` up to 25.10, `TrueNAS-<major>/<version>/` from 27 on (TrueNAS dropped codenames with 27). For every supported train it:
 
-- Resolves the train name from `download.truenas.com`'s directory listing
-- Gates on the matching ISO actually being published (tags can land hours before the ISO)
-- Updates `truenas.version` and `truenas.train` in `tracked-versions.json`
+- Lists the downloadable versions and resolves each one's kernel (`.github/kernel-map.json`, else the version's `rootfs.mtree`)
+- Plans a build of the newest version shipping each kernel that has no build of the current driver for that train, at most 4 per run. Only a version whose ISO and `.sha256` are published is built; while the newest is still uploading, an older version shipping the same kernel stands in
+- Moves the train's tracked `version` to its newest version whose ISO and `.sha256` are published
 
-This is critical because a new TrueNAS release may ship a different kernel, requiring a recompiled `hailo_pci.ko`.
+A new major on `download.truenas.com` becomes a new train automatically, and the previous newest train is supported for two more years (`supported_until`). A new TrueNAS release often ships a different kernel, requiring a recompiled `hailo_pci.ko`; point releases that reuse a kernel need no build.
 
 ### HailoRT half
 
@@ -310,4 +310,4 @@ Enumerates tags reachable from `hailort-drivers`'s `hailo8` branch (not `master`
 
 ### Consolidated commit and dispatch
 
-If anything moved, the workflow writes the state file in one commit and dispatches the builds. `build.yml`'s `workflow_dispatch` defaults are blank and resolved at runtime from `tracked-versions.json`, so no defaults-sync step is needed. Every build publishes as a pre-release with a hardware-test issue, and no installer serves it until a human verifies it on Hailo-8 hardware and closes that issue as completed: `promote.yml` then writes `<!-- verified-train: KEY -->` into the release notes for the build's TrueNAS train, and also promotes a stable build to a full release. There is no option to publish straight to Latest: a full release without that marker would count as approved for every train.
+If anything moved, the workflow writes the state file in one commit and dispatches the builds. Every dispatch names the TrueNAS version and driver, and the daily check also passes the train's runner and ISO URL from its plan; a manual run that leaves them blank gets them from the version's train in `tracked-versions.json`, so no defaults-sync step is needed. Every build publishes as a pre-release with a hardware-test issue, and no installer serves it until a human verifies it on Hailo-8 hardware and closes that issue as completed: `promote.yml` then writes `<!-- verified-train: KEY -->` into the release notes for the build's TrueNAS train, and makes the build a full release, stable or preview. There is no option to publish straight to Latest: a full release without that marker would count as approved for every train.

@@ -97,13 +97,6 @@ class Cli(unittest.TestCase):
         self.assertEqual(cli("train-name", "25.10.9").stdout.strip(), "Goldeye")
         self.assertEqual(cli("train-name", "28.0.0-BETA.1").stdout.strip(), "28")
 
-    def test_newest(self):
-        p = subprocess.run(["python3", str(SCRIPTS / "truenas_trains.py"),
-                            "newest"], capture_output=True, text=True,
-                           cwd=SCRIPTS.parents[1])
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertRegex(p.stdout.strip(), r"^\d+(\.\d+)+$")
-
 
 class DumpFormat(unittest.TestCase):
     def test_round_trip_matches_the_checked_in_file(self):
