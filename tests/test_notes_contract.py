@@ -182,6 +182,22 @@ class SignOffChain(unittest.TestCase):
                          "promoted k6.12.105-hailo4.21.0-r46")
 
 
+    def test_stable_sign_off_with_a_numeric_train_label_approves_27(self):
+        # TrueNAS dropped codenames from 27 on: the header reads "(27)".
+        k = "6.18.67-production+truenas"
+        before, rels = self.chain("k6.18.67-hailo4.21.0-r51", "27.0.1", "27",
+                                  k, preview=False)
+        self.assertNotEqual(before.returncode, 0)
+        self.assertEqual(rels[0]["body"].splitlines()[0],
+                         "## Hailo-8 Sysext for TrueNAS SCALE 27.0.1 (27)")
+        self.assertFalse(rels[0]["prerelease"])
+        self.assertIn(marker("27"), rels[0]["body"])
+        p = run_selection(rels, "27.0.2", k)
+        self.assertEqual(p.stdout, "k6.18.67-hailo4.21.0-r51", p.stderr)
+        # Never across trains, even on the same kernel string.
+        self.assertNotEqual(run_selection(rels, "25.10.9", k).returncode, 0)
+
+
 class SupportedVersionsTable(unittest.TestCase):
     def test_version_and_train_read_the_header(self):
         rel = rendered_release("k6.12.99-hailo4.21.0-r1", "25.10.9", "Goldeye", K99)
