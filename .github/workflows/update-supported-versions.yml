@@ -75,7 +75,7 @@ jobs:
           # --paginate: install.sh paginates too, and the table must cover
           # every release the installer can serve.
           gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            | python3 .github/scripts/gen-supported-versions.py README.md .github/kernel-map.json
+            | python3 .github/scripts/gen-supported-versions.py README.md .github/kernel-map.json .github/tracked-versions.json
 
       - name: Commit if changed
         run: |

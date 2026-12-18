@@ -23,7 +23,7 @@ Builds come in two channels: **Stable** (TrueNAS releases) and **Preview** (True
 
 The table below is generated from the TrueNAS kernel map and this repo's **actual published releases**, so it lists every known stable kernel, not just the ones with a build. A row with a linked release is installable right now; a row without one is not, so check back after the daily build, or [build it yourself](docs/build.md).
 
-A build is keyed to the kernel, not the TrueNAS version: TrueNAS point releases often ship the same kernel, so one release covers every version listed on its row. Rows marked "not built yet" are kernels no release targets so far.
+A build is keyed to the kernel, not the TrueNAS version: TrueNAS point releases often ship the same kernel, so one release covers every version listed on its row. Rows marked "not built yet" are kernels no release targets so far. The Train column is the TrueNAS train a build installs on (`27`, `25.10`); a build never installs across trains. Rows marked "end of support" belong to a train that gets no new builds; any build already listed there still installs.
 
 The installer matches releases by your running kernel (`uname -r`), so any TrueNAS version on a row is installable whether or not that exact version ever had its own build. When no approved build exists for your kernel it installs nothing and names the hardware-test issue that is waiting.
 
