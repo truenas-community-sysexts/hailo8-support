@@ -26,8 +26,8 @@ sysext is no longer compatible.
 2. Visit the releases page printed in the error message.
 
 3. Find the release whose tag matches your running kernel
-   (`k<kernel>-hailo<driver>-r<run>`, e.g. `k6.12.91-...` for kernel
-   `6.12.91-production+truenas`). Older releases use `v<truenas>-...` tags;
+   (`k<kernel>-hailo<driver>-r<run>`, e.g. `k6.12.120-...` for kernel
+   `6.12.120-production+truenas`). Older releases use `v<truenas>-...` tags;
    either way the release notes record the exact kernel the build targets.
 
 4. If a matching release exists, re-run the installer:
@@ -38,12 +38,16 @@ sysext is no longer compatible.
    ```
 
    The installer downloads the matching `hailo.raw` and replaces the
-   stale sysext on the persistent pool. The next boot succeeds.
+   stale sysext on the persistent pool. The next boot succeeds. It only
+   installs a build a hardware test approved for your TrueNAS train: if the
+   matching release is still a pre-release waiting for that test, the
+   installer stops and links the issue instead. See
+   [No approved build for your kernel yet](#no-approved-build-for-your-kernel-yet).
 
 5. If no matching release exists yet, the daily auto-build workflow
    picks up new TrueNAS versions within ~24 hours of the ISO being
-   published at `download.truenas.com`. Wait for the build to land,
-   then repeat step 4. If a build is overdue, open an issue.
+   published at `download.truenas.com`. Wait for the build to land and
+   pass its hardware test, then repeat step 4. If a build is overdue, open an issue.
 
 ### Why this can't be fixed automatically
 
@@ -96,11 +100,19 @@ Releases before in-place activation copied the image to the boot pool at
 `/usr/share/truenas/sysext-extensions/hailo.raw` and linked
 `/run/extensions/hailo.raw` to it. Current releases activate the image on
 the data pool instead, so after an upgrade the old copy (a few MB) is left
-behind. `install.sh --check` reports it, and an uninstall (`restore.sh`,
-`uninstall.sh` or `get.sh --uninstall`) ends with a note about it:
+behind. `install.sh --check` reports it:
 
 ```
 i Unused boot-pool copy /usr/share/truenas/sysext-extensions/hailo.raw left by an older install (informational)
+```
+
+An uninstall (`restore.sh`, `uninstall.sh` or `get.sh --uninstall`) ends
+with a note about it instead:
+
+```
+Note: /usr/share/truenas/sysext-extensions/hailo.raw is a copy an older install left on the boot pool.
+  Nothing reads it, and the next TrueNAS update removes it. To remove it
+  sooner, see "Unused boot-pool copy" in docs/troubleshooting.md.
 ```
 
 It is not a warning or a failure. Nothing reads the file once
