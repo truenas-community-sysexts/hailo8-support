@@ -155,3 +155,32 @@ reason). If the dataset is not the expected one, or a step fails, stop
 there: run `sudo zfs set readonly=on "$USR_DATASET"` (if it was set off) and
 `sudo systemd-sysext refresh`, then start your apps again. The leftover file
 itself is harmless.
+
+## `sudo: argv[2] mismatch` and the installer is killed
+
+On TrueNAS 24.10 through 25.10, a run through `sudo` (including a root
+shell opened with `sudo su` or `sudo -i`) can end like this:
+
+```
+sudo: argv[2] mismatch, expected "...", got "..."
+```
+
+TrueNAS turns on sudo's `log_subcmds` on these versions, and the sudo it
+ships kills any command with a single argument of 4096 bytes or more. The
+installers in releases built before the fix passed their release picker to
+Python as one 9.3 KB argument.
+
+`get.sh` on `main` is fixed. It picks the release itself and hands that
+release's scripts what they would otherwise look up: the downloaded image,
+firmware version and firmware sha for an install, and `restore.sh` beside
+`uninstall.sh`. The release's own picker never runs, so the README one-liner
+works with every release:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/truenas-community-sysexts/hailo8-support/main/get.sh | sudo bash
+```
+
+An older release's `install.sh` without a local image, or its `uninstall.sh`
+piped from curl, still fails under sudo. Use `get.sh` (add `--release=<tag>`
+to pick a release), or run it from a real root login (SSH or console as
+root).
