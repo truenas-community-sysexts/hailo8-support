@@ -18,6 +18,32 @@ log() {
     logger -t hailo-preinit "$*" 2>/dev/null || true
 }
 
+# BEGIN docker-wait (the same block is in the PREINIT script of every sysext in
+# this org; keep the copies identical)
+#
+# TrueNAS starts Docker while PREINIT entries still run. Merging a sysext takes
+# the files of all merged sysexts away for a moment, the NVIDIA runtime's too,
+# and a container that starts in that moment fails and stays down. This drop-in
+# makes docker.service wait until the PREINIT entries are done.
+#
+# The wait is capped at 60 seconds, then Docker starts regardless: nothing else
+# limits how long ix-preinit.service may run, so do not order Docker after it.
+# /run is empty again after a reboot, so nothing is left behind.
+hold_docker_for_preinit() {
+    local dir=/run/systemd/system/docker.service.d
+    local conf="$dir/10-wait-for-preinit.conf"
+    [ -f "$conf" ] && return 0
+    if mkdir -p "$dir" 2>/dev/null && cat > "$conf.tmp" <<'EOF' && mv -f "$conf.tmp" "$conf" && systemctl daemon-reload; then
+# Written at boot by the truenas-community-sysexts PREINIT scripts.
+[Service]
+ExecStartPre=-/usr/bin/timeout 60 /bin/sh -c 'while [ "$$(systemctl is-active ix-preinit.service)" = activating ]; do sleep 0.2; done'
+EOF
+        return 0
+    fi
+    log "WARNING: could not make Docker wait for PREINIT; a container may fail to start on this boot"
+}
+# END docker-wait
+
 # --- Find persistent config via glob ---
 # nullglob: if no pool matches, the loop body never runs (instead of
 # iterating once with the literal glob string). Localized via subshell-free
@@ -61,6 +87,8 @@ if [ ! -f "$HAILO_RAW" ]; then
     log "No hailo.raw at ${HAILO_RAW}, nothing to do"
     exit 0
 fi
+
+hold_docker_for_preinit
 
 # --- Activate sysext directly off the data pool ---
 # /run/extensions is tmpfs (gone after reboot), so we recreate the symlink

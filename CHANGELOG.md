@@ -2,6 +2,10 @@
 
 Changes since the initial project baseline, organized by area.
 
+## Docker waits for the boot scripts
+
+- **Docker waits for the boot scripts, for at most 60 seconds** (truenas-community-sysexts/.github#26). TrueNAS starts Docker while PREINIT scripts still run. Merging a sysext at boot takes the files of all merged sysexts away for a moment, and a container that starts just then can fail ("no such file or directory") and stay down. The PREINIT script now makes `docker.service` wait until all PREINIT scripts are done. After 60 seconds Docker starts regardless, so a stuck script cannot keep apps down.
+
 ## TrueNAS 27 and Multi-Train Builds
 
 - **TrueNAS 27 builds.** TrueNAS 27 publishes releases under `download.truenas.com/TrueNAS-27/<version>/TrueNAS-<version>.iso`, has no `scale-build` tags, ships no GITMANIFEST and no longer uses codenames, so the daily check never saw 27.0.0 or 27.0.1. The check, the kernel map and `build.yml` now read both download layouts.
