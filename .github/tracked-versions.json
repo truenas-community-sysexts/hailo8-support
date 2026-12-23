@@ -7,7 +7,7 @@
     },
     {
       "codename": "Goldeye",
-      "version": "25.10.9",
+      "version": "25.10.10",
       "dir_url": "https://download.truenas.com/TrueNAS-SCALE-Goldeye/",
       "runner": "ubuntu-22.04",
       "supported_until": "2028-12-08"
