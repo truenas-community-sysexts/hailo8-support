@@ -36,6 +36,7 @@ Kernel matching is scoped to your TrueNAS train (25.04, 25.10, 27): the sysext a
 | --- | --- | --- | --- | --- | --- |
 | Stable | 27 | `6.18.67-production+truenas` | 27.0.1 | HailoRT 4.21.0 | [`k6.18.67-hailo4.21.0-r53`](https://github.com/truenas-community-sysexts/hailo8-support/releases/tag/k6.18.67-hailo4.21.0-r53) |
 | Stable | 27 | `6.18.65-production+truenas` | 27.0.0 | HailoRT 4.21.0 | [`k6.18.65-hailo4.21.0-r52`](https://github.com/truenas-community-sysexts/hailo8-support/releases/tag/k6.18.65-hailo4.21.0-r52) _(awaiting hardware-test promotion)_ |
+| Stable | 25.10 | `6.12.122-production+truenas` | 25.10.10 | HailoRT 4.21.0 | [`k6.12.122-hailo4.21.0-r55`](https://github.com/truenas-community-sysexts/hailo8-support/releases/tag/k6.12.122-hailo4.21.0-r55) _(awaiting hardware-test promotion)_ |
 | Stable | 25.10 | `6.12.120-production+truenas` | 25.10.9 | HailoRT 4.21.0 | [`k6.12.120-hailo4.21.0-r50`](https://github.com/truenas-community-sysexts/hailo8-support/releases/tag/k6.12.120-hailo4.21.0-r50) |
 | Stable | 25.10 | `6.12.113-production+truenas` | 25.10.8 | HailoRT 4.21.0 | [`k6.12.113-hailo4.21.0-r49`](https://github.com/truenas-community-sysexts/hailo8-support/releases/tag/k6.12.113-hailo4.21.0-r49) |
 | Stable | 25.10 | `6.12.105-production+truenas` | 25.10.7 | HailoRT 4.21.0 | [`k6.12.105-hailo4.21.0-r46`](https://github.com/truenas-community-sysexts/hailo8-support/releases/tag/k6.12.105-hailo4.21.0-r46) |
